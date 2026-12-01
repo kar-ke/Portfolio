@@ -4,6 +4,8 @@ import {
   SELECTED_WORK_PROJECTS,
   type SelectedWorkProject,
 } from '../../config/portfolio';
+import { preloadImageAsset } from '../../utils/imagePreloader';
+import { InstantImage } from '../common/InstantImage';
 import { TransitionReveal } from '../transition/TransitionReveal';
 import { PixelWipeButton } from '../work/PixelWipeButton';
 
@@ -119,11 +121,15 @@ export const CaseStudyPage = memo(function CaseStudyPage({
             data-testid="case-study-hero-media"
             className="w-full overflow-hidden rounded-[22px] sm:rounded-[26px] border border-black/[0.06] bg-[#F7F7F9]"
           >
-            <img
+            <InstantImage
               src={project.thumbnailSrc}
               alt={project.thumbnailAlt}
+              sizes="(max-width: 940px) 100vw, 940px"
+              priority="high"
+              loading="eager"
               draggable={false}
-              className="block w-full aspect-[577/390] object-cover object-center scale-[1.025]"
+              className="w-full aspect-[577/390]"
+              imgClassName="block h-full w-full object-cover object-center scale-[1.025]"
             />
           </div>
         </TransitionReveal>
@@ -207,6 +213,18 @@ export const CaseStudyPage = memo(function CaseStudyPage({
             <button
               type="button"
               onClick={() => onOpenNextProject(nextProject.id)}
+              onPointerEnter={() =>
+                void preloadImageAsset(nextProject.thumbnailSrc, {
+                  priority: 'high',
+                  targetWidthPx: 940,
+                })
+              }
+              onFocus={() =>
+                void preloadImageAsset(nextProject.thumbnailSrc, {
+                  priority: 'high',
+                  targetWidthPx: 940,
+                })
+              }
               data-testid="case-study-next-button"
               className="group inline-flex items-center gap-2 text-right cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0066CC] rounded-lg"
             >

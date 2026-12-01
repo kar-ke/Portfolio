@@ -10,6 +10,8 @@ import {
   type CvPrinterFrame,
 } from '../../utils/cvPrinter';
 import { CvPrinterSoundEngine } from '../../utils/cvPrinterAudio';
+import { preloadImageAsset } from '../../utils/imagePreloader';
+import { InstantImage } from '../common/InstantImage';
 
 interface CvPrinterCanvasProps {
   open: boolean;
@@ -19,31 +21,13 @@ interface CvPrinterCanvasProps {
 
 const INITIAL_FRAME: CvPrinterFrame = evaluateCvPrinterFrame(-1);
 
-// Eagerly preload & decode the original resume bitmap in memory so printing never flashes blank
-let preloadedResumePromise: Promise<void> | null = null;
+// Decode the optimized AVIF/WebP resume sheet via the unified preload manager
+// (warmed on idle from App, on FloatingCvPeek hover, and immediately on drawer open)
 function warmResumeBitmapCache(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve();
-  if (!preloadedResumePromise) {
-    preloadedResumePromise = new Promise<void>((resolve) => {
-      const img = new Image();
-      img.decoding = 'sync';
-      img.src = PORTFOLIO_COPY.resumePreviewImageUrl;
-      if (typeof img.decode === 'function') {
-        img
-          .decode()
-          .then(() => resolve())
-          .catch(() => resolve());
-      } else {
-        img.onload = () => resolve();
-        img.onerror = () => resolve();
-      }
-    });
-  }
-  return preloadedResumePromise;
-}
-
-if (typeof window !== 'undefined') {
-  void warmResumeBitmapCache();
+  return preloadImageAsset(PORTFOLIO_COPY.resumePreviewImageUrl, {
+    priority: 'high',
+    targetWidthPx: 464,
+  });
 }
 
 /**
@@ -75,16 +59,19 @@ function OriginalResumeSheet({ showTornTop }: { showTornTop: boolean }) {
         className="pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-black/[0.06] via-black/[0.02] to-transparent"
       />
 
-      {/* Exact original Karthikeyan Ramesh resume rendered from Karthikeyan_resume_badf8dc1.pdf */}
-      <img
+      {/* Exact original Karthikeyan Ramesh resume rendered as crisp optimized AVIF/WebP */}
+      <InstantImage
         src={PORTFOLIO_COPY.resumePreviewImageUrl}
         alt="Karthikeyan Ramesh original resume"
-        data-testid="cv-original-resume-img"
+        dataTestId="cv-original-resume-img"
+        sizes="(max-width: 640px) 80vw, 380px"
+        priority="high"
         loading="eager"
         decoding="sync"
-        fetchPriority="high"
         draggable={false}
-        className="block w-full aspect-[1240/1754] object-contain bg-white"
+        disableBlurUp
+        className="block w-full aspect-[1240/1754] bg-white"
+        imgClassName="block h-full w-full object-contain bg-white"
       />
 
       {/* Subtle matte paper edge sheen for physical depth */}

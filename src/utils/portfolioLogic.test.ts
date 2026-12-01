@@ -7,11 +7,20 @@ import {
   EXPERIENCE_SKILLS,
   getFullAboutText,
   getTldrAboutText,
+  HERO_PORTRAIT_SRC,
   MULTILINGUAL_GREETINGS,
   NAV_LINKS,
   PORTFOLIO_COPY,
   SELECTED_WORK_PROJECTS,
 } from '../config/portfolio';
+import { IMAGE_MANIFEST } from '../generated/imageManifest';
+import {
+  isAssetDecoded,
+  isSaveDataEnabled,
+  markAssetDecoded,
+  resolveOptimalImageUrl,
+  selectCandidateVariant,
+} from './imagePreloader';
 import {
   createInitialTypewriterState,
   getCurrentDisplayText,
@@ -46,7 +55,15 @@ import {
   TOTAL_CYCLE_DURATION_MS,
   type HeroCursorAnchors,
 } from './figmaCursorTimeline';
-import { OTHER_WORLD_COPY, PHOTO_WALL_CONFIG } from '../config/hobbies';
+import {
+  buildPhotoWallLayout,
+  getPhotoWallNote,
+  getPhotoWallTilePhotoIndex,
+  OTHER_WORLD_COPY,
+  PHOTO_WALL_CONFIG,
+  PHOTO_WALL_IMAGES,
+  PHOTO_WALL_NOTES,
+} from '../config/hobbies';
 import {
   computeAboutCardStageFrame,
   computeOtherWorldScrollProgress,
@@ -61,6 +78,7 @@ import {
   formatSvgViewBox,
   getNextTriggerStep,
   isOtherWorldStageLocked,
+  isPhotoWallHoverEnabled,
 } from './otherWorldTimeline';
 import {
   computeLabelSplitX,
@@ -81,6 +99,7 @@ import {
   getRoutePath,
   getSectionScrollOffsetPx,
   isCaseStudyRoute,
+  isCmsRoute,
   PAGE_TRANSITION_TIMING,
   parseAppRouteFromLocation,
   parseRouteFromLocation,
@@ -88,6 +107,22 @@ import {
   resolveAboutNavAction,
   SELECTED_WORK_SCROLL_OFFSET_PX,
 } from './pageTransition';
+import {
+  CMS_LONG_PRESS_DURATION_MS,
+  CMS_LONG_PRESS_MAX_BLUR_VH,
+  CMS_ROUTE_PATH,
+  computeLongPressBlurHeightVh,
+  computeLongPressProgress,
+  shouldCancelLongPress,
+} from './cmsTrigger';
+import {
+  createSignedSessionToken,
+  hashPasswordScrypt,
+  resolveWebAuthnContextFromHeaders,
+  timingSafeStringEqual,
+  verifyPasswordScrypt,
+  verifySignedSessionToken,
+} from '../server/cmsAuth';
 import {
   computeSnakeTickMs,
   createInitialSnakeState,
@@ -111,6 +146,19 @@ import {
   computeSoundMasterGain,
   CV_PRINTER_AUDIO_GAIN,
 } from './cvPrinterAudio';
+import {
+  computePhotoZoomCursorTarget,
+  createRestingPhotoZoomCursorState,
+  isIntentionalPointerMove,
+  isPhotoZoomCursorSettled,
+  lerpPhotoZoomCursorState,
+  PHOTO_WALL_ZOOM_MOTION,
+  shouldAcceptIntentionalHover,
+} from './photoWallZoomPhysics';
+import {
+  buildWaterBubbleParams,
+  WATER_BUBBLE_AUDIO_CONFIG,
+} from './photoWallBubbleAudio';
 
 test('MULTILINGUAL_GREETINGS, NAV_LINKS, and contact details match requested configuration', () => {
   const texts = MULTILINGUAL_GREETINGS.map((g) => g.text);
@@ -923,6 +971,16 @@ test('First scroll triggers automatic window zoom + simultaneous About me rise t
   assert.equal(isOtherWorldStageLocked('completed', false), false);
   assert.equal(isOtherWorldStageLocked('completed', true), true);
 
+  // Photo wall hover is disabled during desk view and zoom/rise animation, and activates only after About me card is completely revealed
+  assert.equal(isPhotoWallHoverEnabled('resting', 0, false), false);
+  assert.equal(isPhotoWallHoverEnabled('resting', 0.65, true), false);
+  assert.equal(isPhotoWallHoverEnabled('resting', 1, true), false);
+  assert.equal(isPhotoWallHoverEnabled('story', 0.95, false), false);
+  assert.equal(isPhotoWallHoverEnabled('story', 1, true), false);
+  assert.equal(isPhotoWallHoverEnabled('story', 1, false), true);
+  assert.equal(isPhotoWallHoverEnabled('completed', 1, true), false);
+  assert.equal(isPhotoWallHoverEnabled('completed', 1, false), true);
+
   // Photo wall vertical grid coverage overshoots viewport by >20% so zero bottom gap can appear during portal scale
   const wallGrid = computePhotoWallGrid(1440, 900, 100, 12);
   assert.ok(
@@ -1081,8 +1139,283 @@ test('CV printer sound schedule syncs 14 feed steps, warm-up, tear-off, mute gai
   assert.ok(reduced.cues.some((c) => c.kind === 'paper-tear'));
 });
 
+test('image manifest covers all active portfolio PNGs and 41 high-quality AVIF photo wall assets', () => {
+  const activeUrls = [
+    HERO_PORTRAIT_SRC,
+    PORTFOLIO_COPY.resumePreviewImageUrl,
+    ...SELECTED_WORK_PROJECTS.map((project) => project.thumbnailSrc),
+  ];
 
+  for (const url of activeUrls) {
+    const entry = IMAGE_MANIFEST[url];
+    assert.ok(entry, `Missing IMAGE_MANIFEST entry for ${url}`);
+    assert.ok(entry.width > 0 && entry.height > 0);
+    assert.ok(entry.lqip.startsWith('data:image/png;base64,'));
+    assert.ok(entry.pngSrcSet?.includes('.png'));
+    assert.ok(entry.defaultPngSrc?.endsWith('.png'));
+    assert.equal(entry.fallbackSrc, url);
+  }
 
+  // Hero portrait selects the exact 640w responsive PNG variant at 2x DPR
+  const heroEntry = IMAGE_MANIFEST[HERO_PORTRAIT_SRC];
+  const hero640 = selectCandidateVariant(heroEntry.variants, 314, 2);
+  assert.equal(hero640?.width, 640);
+  assert.ok(hero640?.png?.endsWith('.png'));
 
+  // Resolver returns crisp PNG variant and falls back gracefully for unknown paths
+  assert.ok(
+    resolveOptimalImageUrl(HERO_PORTRAIT_SRC, {
+      format: 'png',
+      targetWidthPx: 300,
+      dpr: 1,
+    }).endsWith('.png'),
+  );
+  assert.equal(
+    resolveOptimalImageUrl('/assets/custom-unlisted.png', { format: 'png' }),
+    '/assets/custom-unlisted.png',
+  );
 
+  // Save-Data and 2G network detection back off idle preloading
+  assert.equal(isSaveDataEnabled({ saveData: true }), true);
+  assert.equal(isSaveDataEnabled({ effectiveType: '2g' }), true);
+  assert.equal(isSaveDataEnabled({ effectiveType: '4g', saveData: false }), false);
+  assert.equal(isSaveDataEnabled(undefined), false);
 
+  // Decoded registry tracks pre-warmed assets synchronously
+  markAssetDecoded(HERO_PORTRAIT_SRC, hero640?.png);
+  assert.equal(isAssetDecoded(HERO_PORTRAIT_SRC), true);
+
+  // Photo Wall contains all 41 high-quality AVIF assets and matching personal notes
+  assert.equal(PHOTO_WALL_IMAGES.length, 41);
+  assert.equal(PHOTO_WALL_NOTES.length, 41);
+  for (let i = 0; i < PHOTO_WALL_IMAGES.length; i += 1) {
+    const photoKey = PHOTO_WALL_IMAGES[i];
+    assert.ok(photoKey.startsWith('/assets/optimized/photo-wall/'));
+    assert.ok(photoKey.endsWith('.avif'), `Expected AVIF photo wall tile, got ${photoKey}`);
+    const entry = IMAGE_MANIFEST[photoKey];
+    assert.ok(entry, `Missing IMAGE_MANIFEST entry for photo wall tile ${photoKey}`);
+    assert.ok(entry.defaultAvifSrc?.endsWith('.avif'));
+    assert.ok(entry.defaultSrc.endsWith('.avif'));
+    assert.ok(entry.width >= 300);
+    assert.ok(entry.lqip.startsWith('data:image/png;base64,'));
+    assert.ok(resolveOptimalImageUrl(photoKey).endsWith('.avif'));
+    const note = getPhotoWallNote(i);
+    assert.ok(note.length >= 6 && note.length <= 50, `Expected concise note for #${i + 1}, got "${note}"`);
+  }
+
+  // First 41 slots cover all 41 unique photos without omission, repeat cleanly for excess frames,
+  // and mirror identically across the -50% marquee seam
+  const colsPerLoop = 16;
+  const first41 = new Set<number>();
+  for (let slot = 0; slot < 41; slot += 1) {
+    const row = Math.floor(slot / colsPerLoop);
+    const col = slot % colsPerLoop;
+    first41.add(getPhotoWallTilePhotoIndex(row, col, colsPerLoop, 41));
+  }
+  assert.equal(first41.size, 41);
+  assert.equal(
+    getPhotoWallTilePhotoIndex(2, 5, colsPerLoop, 41),
+    getPhotoWallTilePhotoIndex(2, 5 + colsPerLoop, colsPerLoop, 41),
+  );
+  const excessIndex = getPhotoWallTilePhotoIndex(8, 3, colsPerLoop, 41);
+  assert.ok(excessIndex >= 0 && excessIndex < 41);
+});
+
+test('Photo Wall runs slower with non-alternating directions, interspersed empty shells, anti-clustered photos, and 400ms 3x hover config', () => {
+  // Slower marquee durations (>= 75s per loop) and exact 400ms reveal + 3x zoom config
+  assert.ok(
+    PHOTO_WALL_CONFIG.rowDurationsSec.every((sec) => sec >= 75),
+    'All photo wall row durations should run slowly (>= 75s per loop)',
+  );
+  assert.equal(PHOTO_WALL_CONFIG.hoverRevealDurationMs, 400);
+  assert.equal(PHOTO_WALL_CONFIG.hoverZoomScale, 3);
+
+  // Row directions are organic (not strictly alternating left/right every single row)
+  let hasConsecutiveSameDirection = false;
+  for (let i = 1; i < PHOTO_WALL_CONFIG.rowDirections.length; i += 1) {
+    if (
+      PHOTO_WALL_CONFIG.rowDirections[i] ===
+      PHOTO_WALL_CONFIG.rowDirections[i - 1]
+    ) {
+      hasConsecutiveSameDirection = true;
+      break;
+    }
+  }
+  assert.equal(
+    hasConsecutiveSameDirection,
+    true,
+    'Row directions should break predictable alternating left/right striping',
+  );
+  assert.ok(PHOTO_WALL_CONFIG.rowDirections.includes('left'));
+  assert.ok(PHOTO_WALL_CONFIG.rowDirections.includes('right'));
+
+  // Build desktop layout (11 rows x 16 cols = 176 slots for 40 photos)
+  const rows = 11;
+  const colsPerLoop = 16;
+  const layout = buildPhotoWallLayout(rows, colsPerLoop, PHOTO_WALL_IMAGES.length);
+  assert.equal(layout.length, rows);
+
+  let emptyCount = 0;
+  const seenPhotos = new Set<number>();
+
+  for (let r = 0; r < rows; r += 1) {
+    assert.equal(layout[r].length, colsPerLoop);
+    for (let c = 0; c < colsPerLoop; c += 1) {
+      const cell = layout[r][c];
+      if (cell.kind === 'empty') {
+        emptyCount += 1;
+        // Empty shells never clump horizontally (even across wrap) or stack vertically
+        const nextCell = layout[r][(c + 1) % colsPerLoop];
+        assert.notEqual(nextCell.kind, 'empty');
+        if (r + 1 < rows) {
+          assert.notEqual(layout[r + 1][c].kind, 'empty');
+        }
+      } else {
+        seenPhotos.add(cell.photoIndex);
+        // Same photo never appears horizontally adjacent (including wrap) or directly stacked vertically
+        const nextCell = layout[r][(c + 1) % colsPerLoop];
+        if (nextCell.kind === 'photo') {
+          assert.notEqual(nextCell.photoIndex, cell.photoIndex);
+        }
+        if (r + 1 < rows) {
+          const belowCell = layout[r + 1][c];
+          if (belowCell.kind === 'photo') {
+            assert.notEqual(belowCell.photoIndex, cell.photoIndex);
+          }
+        }
+      }
+    }
+  }
+
+  // Interspersed empty shells present and all 41 unique photos represented
+  assert.ok(
+    emptyCount >= 20 && emptyCount <= Math.floor(rows * colsPerLoop * 0.3),
+    `Expected balanced empty shell count, got ${emptyCount}`,
+  );
+  assert.equal(
+    seenPhotos.size,
+    PHOTO_WALL_IMAGES.length,
+    'All 41 unique photos must be included in the layout',
+  );
+
+  // Zoomed Liquid Glass frame has subtle resting tilt and smooth cursor-follow physics
+  const restMotion = createRestingPhotoZoomCursorState();
+  assert.equal(restMotion.rotateZ, PHOTO_WALL_ZOOM_MOTION.restingTiltDeg);
+  assert.ok(restMotion.rotateZ < 0 && restMotion.rotateZ > -5);
+
+  const cornerTarget = computePhotoZoomCursorTarget(660, 340, 500, 500, 160, false);
+  assert.equal(cornerTarget.frameX, PHOTO_WALL_ZOOM_MOTION.maxCursorTranslatePx);
+  assert.equal(cornerTarget.frameY, -PHOTO_WALL_ZOOM_MOTION.maxCursorTranslatePx);
+  assert.ok(cornerTarget.imageX < 0 && cornerTarget.imageY > 0);
+  assert.ok(cornerTarget.pillX > 0 && cornerTarget.pillX < cornerTarget.frameX);
+
+  const midMotion = lerpPhotoZoomCursorState(restMotion, cornerTarget, 16.667);
+  assert.ok(midMotion.frameX > 0 && midMotion.frameX < cornerTarget.frameX);
+  assert.equal(isPhotoZoomCursorSettled(midMotion, cornerTarget), false);
+  assert.equal(isPhotoZoomCursorSettled(cornerTarget, cornerTarget), true);
+
+  const reducedTarget = computePhotoZoomCursorTarget(660, 340, 500, 500, 160, true);
+  assert.deepEqual(reducedTarget, restMotion);
+
+  // Intentional cursor movement guard rejects stationary background marquee hits and accepts deliberate cursor placement
+  assert.equal(isIntentionalPointerMove(null, null, 240, 320), true);
+  assert.equal(isIntentionalPointerMove(240, 320, 240, 320), false);
+  assert.equal(isIntentionalPointerMove(240, 320, 240.8, 320.5), false);
+  assert.equal(isIntentionalPointerMove(240, 320, 243, 320), true);
+  assert.equal(shouldAcceptIntentionalHover(0, 1000), false);
+  assert.equal(shouldAcceptIntentionalHover(960, 1000), true);
+  assert.equal(shouldAcceptIntentionalHover(700, 1000), false);
+
+  // Water bubble sound parameters generate a single upward-swept droplet pop with subtle organic variation
+  const bubble0 = buildWaterBubbleParams(0);
+  const bubble1 = buildWaterBubbleParams(1);
+  assert.ok(bubble0.startFreqHz >= 300 && bubble0.endFreqHz > bubble0.startFreqHz * 2);
+  assert.ok(bubble0.durationMs >= 60 && bubble0.durationMs <= 120);
+  assert.ok(bubble0.peakGain > 0 && bubble0.peakGain <= 0.35);
+  assert.notEqual(bubble0.startFreqHz, bubble1.startFreqHz);
+  assert.ok(WATER_BUBBLE_AUDIO_CONFIG.minTriggerIntervalMs >= 40);
+});
+
+test('CMS route, navbar Karke long-press gesture, scrypt hashing, Bearer sessions, and WebAuthn origin validation work securely', () => {
+  // Dedicated /cms route parsing keeps top-level portfolio nav clean
+  assert.equal(parseAppRouteFromLocation('/cms'), 'cms');
+  assert.equal(parseAppRouteFromLocation('/CMS/'), 'cms');
+  assert.equal(getRoutePath('cms'), CMS_ROUTE_PATH);
+  assert.equal(isCmsRoute('cms'), true);
+  assert.equal(isCmsRoute('work'), false);
+
+  // Navbar long-press cancels on drift > 10px, clamps fill progress, and grows bottom linear blur to 5vh
+  assert.equal(CMS_LONG_PRESS_DURATION_MS, 650);
+  assert.equal(CMS_LONG_PRESS_MAX_BLUR_VH, 5);
+  assert.equal(shouldCancelLongPress(100, 40, 104, 43), false);
+  assert.equal(shouldCancelLongPress(100, 40, 118, 40), true);
+  assert.equal(computeLongPressProgress(0), 0);
+  assert.equal(computeLongPressProgress(CMS_LONG_PRESS_DURATION_MS / 2), 0.5);
+  assert.equal(computeLongPressProgress(CMS_LONG_PRESS_DURATION_MS * 2), 1);
+  assert.equal(computeLongPressBlurHeightVh(0), 0);
+  assert.equal(computeLongPressBlurHeightVh(0.5), 2.5);
+  assert.equal(computeLongPressBlurHeightVh(1), 5);
+  assert.equal(computeLongPressBlurHeightVh(1.4), 5);
+
+  // Salted scrypt hashing verifies matching password and rejects wrong password/salt
+  const sampleSecret = 'TestFixturePass!2026';
+  const { salt, hash } = hashPasswordScrypt(sampleSecret);
+  assert.ok(salt.length === 32 && hash.length === 128);
+  assert.equal(verifyPasswordScrypt(sampleSecret, salt, hash), true);
+  assert.equal(verifyPasswordScrypt('WrongFixturePass!', salt, hash), false);
+  assert.equal(timingSafeStringEqual('karke__', 'karke__'), true);
+  assert.equal(timingSafeStringEqual('karke__', 'karke'), false);
+
+  // Signed Bearer session tokens verify, reject tampering/expiry, and respect logout revocation
+  const signingSecret = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+  const revoked = new Set<string>();
+  const { token, payload } = createSignedSessionToken('karke__', signingSecret, 1_700_000_000);
+  assert.equal(
+    verifySignedSessionToken(token, signingSecret, revoked, 1_700_000_100)?.sub,
+    'karke__',
+  );
+  assert.equal(
+    verifySignedSessionToken(`${token}tamper`, signingSecret, revoked, 1_700_000_100),
+    null,
+  );
+  assert.equal(
+    verifySignedSessionToken(token, signingSecret, revoked, payload.exp + 1),
+    null,
+  );
+  revoked.add(payload.jti);
+  assert.equal(
+    verifySignedSessionToken(token, signingSecret, revoked, 1_700_000_100),
+    null,
+  );
+
+  // WebAuthn RP ID & origin validation accepts matching hosts and rejects cross-origin spoofing
+  const prodCtx = resolveWebAuthnContextFromHeaders(
+    'https://ais-dev-demo.asia-east1.run.app',
+    'ais-dev-demo.asia-east1.run.app',
+    'localhost:3000',
+    'https',
+  );
+  assert.deepEqual(prodCtx, {
+    rpID: 'ais-dev-demo.asia-east1.run.app',
+    expectedOrigin: 'https://ais-dev-demo.asia-east1.run.app',
+  });
+
+  const localCtx = resolveWebAuthnContextFromHeaders(
+    'http://localhost:3000',
+    undefined,
+    'localhost:3000',
+    undefined,
+  );
+  assert.deepEqual(localCtx, {
+    rpID: 'localhost',
+    expectedOrigin: 'http://localhost:3000',
+  });
+
+  const spoofedCtx = resolveWebAuthnContextFromHeaders(
+    'https://evil.example.com',
+    'ais-dev-demo.asia-east1.run.app',
+    'localhost:3000',
+    'https',
+  );
+  assert.equal(spoofedCtx, null);
+});

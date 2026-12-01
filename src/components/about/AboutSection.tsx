@@ -113,7 +113,13 @@ export const AboutSection = memo(function AboutSection({
       data-testid="about-section"
       data-reading-mode={mode}
       data-about-variant={variant}
-      className={['relative w-full scroll-mt-24', className].filter(Boolean).join(' ')}
+      className={[
+        'relative w-full scroll-mt-24',
+        isFrostedOverlay ? 'pointer-events-none' : '',
+        className,
+      ]
+        .filter(Boolean)
+        .join(' ')}
     >
       <div className="w-full max-w-[1140px] mx-auto px-5 sm:px-8 lg:px-12">
         <div
@@ -128,7 +134,7 @@ export const AboutSection = memo(function AboutSection({
             className={
               isFrostedOverlay
                 ? [
-                    'max-w-[880px] mx-auto',
+                    'pointer-events-auto max-w-[880px] mx-auto',
                     'rounded-[28px] px-7 py-6 sm:px-10 sm:py-8 lg:px-12 lg:py-9',
                     'bg-[#FCFCFB] border border-black/[0.07]',
                     'shadow-[0_24px_64px_-24px_rgba(17,17,17,0.16),0_2px_8px_rgba(17,17,17,0.04)]',

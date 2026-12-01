@@ -1,4 +1,6 @@
-import { memo } from 'react';
+import { memo, useCallback } from 'react';
+import { PORTFOLIO_COPY } from '../../config/portfolio';
+import { preloadImageAsset } from '../../utils/imagePreloader';
 
 interface FloatingCvPeekProps {
   isDimmed?: boolean;
@@ -16,10 +18,19 @@ export const FloatingCvPeek = memo(function FloatingCvPeek({
   isDrawerOpen = false,
   onOpenCvDrawer,
 }: FloatingCvPeekProps) {
+  const warmResumeSheet = useCallback(() => {
+    void preloadImageAsset(PORTFOLIO_COPY.resumePreviewImageUrl, {
+      priority: 'high',
+      targetWidthPx: 464,
+    });
+  }, []);
+
   return (
     <button
       type="button"
       onClick={onOpenCvDrawer}
+      onPointerEnter={warmResumeSheet}
+      onFocus={warmResumeSheet}
       aria-label="Open CV side panel"
       aria-haspopup="dialog"
       aria-expanded={isDrawerOpen}
