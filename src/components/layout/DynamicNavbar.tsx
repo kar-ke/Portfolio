@@ -2,15 +2,24 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { NAV_LINKS, PORTFOLIO_COPY, type NavLinkItem } from '../../config/portfolio';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
-import { type ScrollProgressListener } from '../../hooks/useSmoothScroll';
 import {
+  type ScrollProgressEventMeta,
+  type ScrollProgressListener,
+} from '../../hooks/useSmoothScroll';
+import {
+  computeNavbarHideState,
+  computeNavbarHideStateFromIntent,
   computeNavbarWidthPx,
+  createInitialNavbarHideState,
   formatISTTime,
   NAVBAR_WIDTHS,
+  syncNavbarHideStateProgrammatic,
+  type NavbarHideState,
 } from '../../utils/navbarState';
 
 interface DynamicNavbarProps {
   activeLink: NavLinkItem['id'] | null;
+  isDimmed?: boolean;
   onSelectNavLink: (item: NavLinkItem) => void;
   onOpenContact: () => void;
   onBrandClick: () => void;
@@ -46,6 +55,7 @@ function SoftCloudIcon() {
 
 export const DynamicNavbar = memo(function DynamicNavbar({
   activeLink,
+  isDimmed = false,
   onSelectNavLink,
   onOpenContact,
   onBrandClick,
@@ -53,10 +63,24 @@ export const DynamicNavbar = memo(function DynamicNavbar({
 }: DynamicNavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [istTime, setIstTime] = useState<string>(() => formatISTTime(new Date()));
+  const headerRef = useRef<HTMLElement>(null);
   const navBarRef = useRef<HTMLDivElement>(null);
+  const hideStateRef = useRef<NavbarHideState>(createInitialNavbarHideState(0));
+  const lastHiddenRef = useRef<boolean>(false);
 
   const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
   useEscapeKey(mobileMenuOpen, closeMobileMenu);
+
+  const applyHeaderHidden = useCallback((hidden: boolean) => {
+    lastHiddenRef.current = hidden;
+    const headerEl = headerRef.current;
+    if (!headerEl) return;
+    headerEl.classList.toggle('navbar-header--hidden', hidden);
+    headerEl.dataset.hidden = hidden ? 'true' : 'false';
+    if (hidden) {
+      setMobileMenuOpen(false);
+    }
+  }, []);
 
   useEffect(() => {
     const updateClock = () => setIstTime(formatISTTime(new Date()));
@@ -65,10 +89,54 @@ export const DynamicNavbar = memo(function DynamicNavbar({
     return () => window.clearInterval(intervalId);
   }, []);
 
-  // Sync bar width directly on DOM inside the smooth scroll rAF loop (zero React re-renders)
+  // Sync bar width & #other-world auto-hide directly on DOM inside the smooth scroll rAF loop
   useEffect(() => {
     let lastProgress = -1;
-    return subscribeScrollProgress((progress) => {
+    hideStateRef.current = createInitialNavbarHideState(window.scrollY);
+
+    const updateVisibility = (
+      scrollY: number,
+      meta?: ScrollProgressEventMeta,
+    ) => {
+      const otherWorldEl = document.getElementById('other-world');
+      const otherWorldRectTop = otherWorldEl
+        ? otherWorldEl.getBoundingClientRect().top
+        : null;
+
+      let nextHideState: NavbarHideState;
+      if (meta?.intentDirection) {
+        nextHideState = computeNavbarHideStateFromIntent(
+          hideStateRef.current,
+          scrollY,
+          otherWorldRectTop,
+          meta.intentDirection,
+        );
+      } else if (meta?.programmatic) {
+        nextHideState = syncNavbarHideStateProgrammatic(
+          hideStateRef.current,
+          scrollY,
+          otherWorldRectTop,
+        );
+      } else {
+        nextHideState = computeNavbarHideState(
+          hideStateRef.current,
+          scrollY,
+          otherWorldRectTop,
+        );
+      }
+
+      hideStateRef.current = nextHideState;
+
+      if (nextHideState.hidden !== lastHiddenRef.current) {
+        applyHeaderHidden(nextHideState.hidden);
+      }
+    };
+
+    updateVisibility(window.scrollY, { programmatic: true });
+
+    const unsubscribe = subscribeScrollProgress((progress, scrollY, meta) => {
+      updateVisibility(scrollY, meta);
+
       if (Math.abs(progress - lastProgress) < 0.0005) return;
       lastProgress = progress;
 
@@ -80,7 +148,17 @@ export const DynamicNavbar = memo(function DynamicNavbar({
       el.dataset.progress = progress.toFixed(3);
       el.dataset.compact = progress >= 0.5 ? 'true' : 'false';
     });
-  }, [subscribeScrollProgress]);
+
+    const handleNativeScroll = () => {
+      updateVisibility(window.scrollY);
+    };
+
+    window.addEventListener('scroll', handleNativeScroll, { passive: true });
+    return () => {
+      unsubscribe();
+      window.removeEventListener('scroll', handleNativeScroll);
+    };
+  }, [activeLink, applyHeaderHidden, subscribeScrollProgress]);
 
   const handleLinkClick = (
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -92,7 +170,18 @@ export const DynamicNavbar = memo(function DynamicNavbar({
   };
 
   return (
-    <header className="fixed inset-x-0 top-0 z-50 flex flex-col items-center pointer-events-none px-4 sm:px-6">
+    <header
+      ref={headerRef}
+      data-testid="navbar-header"
+      data-hidden="false"
+      onFocus={() => {
+        if (hideStateRef.current.hidden) {
+          hideStateRef.current = { ...hideStateRef.current, hidden: false, directionAccumPx: 0 };
+          applyHeaderHidden(false);
+        }
+      }}
+      className="navbar-header fixed inset-x-0 top-0 z-50 flex flex-col items-center pointer-events-none px-4 sm:px-6"
+    >
       <div
         ref={navBarRef}
         data-testid="dynamic-navbar"
@@ -100,10 +189,14 @@ export const DynamicNavbar = memo(function DynamicNavbar({
         data-progress="0.000"
         style={{ maxWidth: `${NAVBAR_WIDTHS.expandedPx}px` }}
         className={[
-          'pointer-events-auto mt-4 w-full h-[54px] sm:h-[58px] pl-5 pr-2.5 sm:pl-5 sm:pr-2.5 rounded-full',
-          'bg-white/74 backdrop-blur-2xl backdrop-saturate-[180%] border border-black/[0.08]',
-          'shadow-[inset_0_1px_0_rgba(255,255,255,0.92),0_14px_36px_-14px_rgba(29,29,31,0.13),0_2px_8px_rgba(29,29,31,0.05)]',
+          'navbar-pill mt-4 w-full h-[54px] sm:h-[58px] pl-5 pr-2.5 sm:pl-5 sm:pr-2.5 rounded-full',
+          'bg-white/95 backdrop-blur-[28px] backdrop-saturate-[140%] border border-black/[0.08]',
+          'shadow-[inset_0_1px_0_rgba(255,255,255,0.96),0_10px_30px_-6px_rgba(0,0,0,0.08),0_2px_8px_-2px_rgba(0,0,0,0.04)]',
           'flex items-center justify-between gap-3 sm:gap-5 will-change-[max-width]',
+          'transition-[opacity,filter] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
+          isDimmed
+            ? 'pointer-events-none opacity-40 blur-[2px]'
+            : 'pointer-events-auto opacity-100 blur-0',
         ].join(' ')}
       >
         {/* Zone 1: Brand Wordmark + Live IST Clock & Weather Capsule */}
@@ -122,7 +215,7 @@ export const DynamicNavbar = memo(function DynamicNavbar({
 
           <div
             aria-label={`Local time ${istTime} IST, 22 degrees Celsius`}
-            className="hidden sm:inline-flex items-center h-[30px] px-2.5 gap-2 text-[12px] rounded-full bg-black/[0.035] border border-black/[0.06] whitespace-nowrap shrink-0 select-none"
+            className="hidden sm:inline-flex items-center h-[30px] px-2.5 gap-2 text-[12px] rounded-full bg-[#F5F5F7]/90 border border-black/[0.06] whitespace-nowrap shrink-0 select-none"
           >
             <span className="inline-flex items-baseline gap-1 tabular-nums">
               <span className="font-semibold text-[#1D1D1F]">{istTime}</span>
@@ -209,7 +302,7 @@ export const DynamicNavbar = memo(function DynamicNavbar({
         <nav
           id="mobile-nav-panel"
           aria-label="Mobile navigation"
-          className="md:hidden pointer-events-auto mt-2.5 w-full max-w-[360px] rounded-3xl bg-white/86 backdrop-blur-2xl backdrop-saturate-[180%] border border-black/[0.08] shadow-[0_16px_40px_-12px_rgba(29,29,31,0.16)] p-2 animate-sheet-reveal"
+          className="md:hidden pointer-events-auto mt-2.5 w-full max-w-[360px] rounded-3xl bg-white/96 backdrop-blur-[28px] backdrop-saturate-[140%] border border-black/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.96),0_12px_32px_-6px_rgba(0,0,0,0.10),0_2px_8px_-2px_rgba(0,0,0,0.04)] p-2 animate-sheet-reveal"
         >
           <ul className="flex flex-col gap-0.5">
             {NAV_LINKS.map((item) => {

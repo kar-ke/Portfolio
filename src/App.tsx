@@ -3,29 +3,102 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp } from 'lucide-react';
-import { AboutSection } from './components/about/AboutSection';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { ExperienceSection } from './components/experience/ExperienceSection';
 import { HeroSection } from './components/hero/HeroSection';
 import { DynamicNavbar } from './components/layout/DynamicNavbar';
+import { CvSideDrawer } from './components/layout/CvSideDrawer';
+import { FloatingCvPeek } from './components/layout/FloatingCvPeek';
+import { SiteFooter } from './components/layout/SiteFooter';
 import { OtherWorldTransitionSection } from './components/other-world/OtherWorldTransitionSection';
+import { CaseStudyPage } from './components/pages/CaseStudyPage';
+import { WorkflowPage } from './components/pages/WorkflowPage';
+import { EdgeRouteArrows } from './components/transition/EdgeRouteArrows';
+import {
+  PageTransitionStage,
+  type ActiveTransitionState,
+} from './components/transition/PageTransitionStage';
 import { SelectedWorkSection } from './components/work/SelectedWorkSection';
-import { type NavLinkItem } from './config/portfolio';
+import { SELECTED_WORK_PROJECTS, type NavLinkItem } from './config/portfolio';
+import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSmoothScroll } from './hooks/useSmoothScroll';
+import {
+  computeSectionScrollY,
+  createCaseStudyRoute,
+  extractCaseStudyId,
+  getRoutePath,
+  getSectionScrollOffsetPx,
+  isCaseStudyRoute,
+  PAGE_TRANSITION_TIMING,
+  parseAppRouteFromLocation,
+  resolveAboutNavAction,
+  type AppRouteId,
+  type PortfolioRouteId,
+} from './utils/pageTransition';
 
 // Loaded on demand when the visitor opens the contact modal
 const ContactSheet = lazy(() => import('./components/layout/ContactSheet'));
 
-export default function App() {
-  const [activeNav, setActiveNav] = useState<NavLinkItem['id'] | null>(null);
-  const [contactOpen, setContactOpen] = useState(false);
-  const [projectModalOpen, setProjectModalOpen] = useState(false);
-  const [hobbiesModalOpen, setHobbiesModalOpen] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const noticeTimerRef = useRef<number | null>(null);
+const VALID_PROJECT_IDS = SELECTED_WORK_PROJECTS.map((p) => p.id);
 
-  // Pause inertial wheel capture whenever any modal/dialog is open
-  const smoothScroll = useSmoothScroll(contactOpen || projectModalOpen || hobbiesModalOpen);
+export default function App() {
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const [currentRoute, setCurrentRoute] = useState<AppRouteId>(() =>
+    typeof window !== 'undefined'
+      ? parseAppRouteFromLocation(window.location.pathname, VALID_PROJECT_IDS)
+      : 'work',
+  );
+  const [transition, setTransition] = useState<ActiveTransitionState | null>(null);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [cvDrawerOpen, setCvDrawerOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [aboutZoomRequestId, setAboutZoomRequestId] = useState<number | null>(null);
+  const [releaseOtherWorldLockSeq, setReleaseOtherWorldLockSeq] = useState(0);
+
+  const noticeTimerRef = useRef<number | null>(null);
+  const transitionTimersRef = useRef<number[]>([]);
+  const transitionSeqRef = useRef(0);
+  const aboutZoomSeqRef = useRef(0);
+  const pendingAboutZoomAfterRouteRef = useRef(false);
+  const currentRouteRef = useRef<AppRouteId>(currentRoute);
+  const transitionRef = useRef<ActiveTransitionState | null>(transition);
+  const pendingScrollTargetRef = useRef<string | null>(null);
+
+  currentRouteRef.current = currentRoute;
+  transitionRef.current = transition;
+
+  const requestOtherWorldAutoZoom = useCallback(() => {
+    aboutZoomSeqRef.current += 1;
+    setAboutZoomRequestId(aboutZoomSeqRef.current);
+  }, []);
+
+  const consumeOtherWorldAutoZoom = useCallback(() => {
+    setAboutZoomRequestId(null);
+  }, []);
+
+  const releaseOtherWorldLock = useCallback(() => {
+    setReleaseOtherWorldLockSeq((prev) => prev + 1);
+  }, []);
+
+  const clearTransitionTimers = useCallback(() => {
+    for (const id of transitionTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    transitionTimersRef.current = [];
+  }, []);
+
+  // Pause inertial wheel capture whenever any modal/dialog or page transition is active
+  const smoothScroll = useSmoothScroll(
+    contactOpen || cvDrawerOpen || transition !== null,
+  );
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -43,79 +116,374 @@ export default function App() {
       if (noticeTimerRef.current) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      clearTransitionTimers();
     };
-  }, []);
+  }, [clearTransitionTimers]);
+
+  const navigateToRoute = useCallback(
+    (
+      targetRoute: AppRouteId,
+      options?: { skipPushState?: boolean; targetSectionId?: string },
+    ) => {
+      if (transitionRef.current !== null) return;
+      const fromRoute = currentRouteRef.current;
+      if (fromRoute === targetRoute) return;
+
+      setContactOpen(false);
+      setCvDrawerOpen(false);
+
+      if (!options?.skipPushState && typeof window !== 'undefined') {
+        const nextPath = getRoutePath(targetRoute);
+        if (window.location.pathname !== nextPath) {
+          window.history.pushState({ route: targetRoute }, '', nextPath);
+        }
+      }
+
+      clearTransitionTimers();
+      transitionSeqRef.current += 1;
+      const seqId = transitionSeqRef.current;
+      const exitScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+      const targetSectionId = options?.targetSectionId;
+
+      if (prefersReducedMotion) {
+        setTransition({
+          id: seqId,
+          fromRoute,
+          toRoute: targetRoute,
+          exitScrollY,
+          targetSectionId,
+          phase: 'reduced-crossfade',
+        });
+
+        const finishId = window.setTimeout(() => {
+          pendingScrollTargetRef.current = targetSectionId ?? '__top__';
+          setCurrentRoute(targetRoute);
+          setTransition(null);
+        }, PAGE_TRANSITION_TIMING.reducedCrossfadeMs);
+
+        transitionTimersRef.current = [finishId];
+        return;
+      }
+
+      // Phase 1: Zoom out current page
+      setTransition({
+        id: seqId,
+        fromRoute,
+        toRoute: targetRoute,
+        exitScrollY,
+        targetSectionId,
+        phase: 'zoom-out',
+      });
+
+      // Phase 2: Incoming page glides straight up at 0.80 scale
+      const phase2Timer = window.setTimeout(() => {
+        setTransition((prev) =>
+          prev && prev.id === seqId ? { ...prev, phase: 'slide-up' } : prev,
+        );
+      }, PAGE_TRANSITION_TIMING.phase2StartMs);
+
+      // Phase 3: Incoming page content resolves top-to-bottom blur-in
+      const phase3Timer = window.setTimeout(() => {
+        setTransition((prev) =>
+          prev && prev.id === seqId ? { ...prev, phase: 'blur-in' } : prev,
+        );
+      }, PAGE_TRANSITION_TIMING.phase3StartMs);
+
+      // Phase 4: Incoming page zooms 0.80 -> 1.0, radius 24px -> 0, nav settles & updates
+      const phase4Timer = window.setTimeout(() => {
+        setTransition((prev) =>
+          prev && prev.id === seqId ? { ...prev, phase: 'zoom-in' } : prev,
+        );
+      }, PAGE_TRANSITION_TIMING.phase4StartMs);
+
+      // Transition settles into full-bleed normal document flow
+      const completeTimer = window.setTimeout(() => {
+        pendingScrollTargetRef.current = targetSectionId ?? '__top__';
+        setCurrentRoute(targetRoute);
+        setTransition(null);
+      }, PAGE_TRANSITION_TIMING.totalDurationMs);
+
+      transitionTimersRef.current = [
+        phase2Timer,
+        phase3Timer,
+        phase4Timer,
+        completeTimer,
+      ];
+    },
+    [clearTransitionTimers, prefersReducedMotion],
+  );
+
+  // Immediately sync scroll position before paint once a route transition settles into document flow
+  useLayoutEffect(() => {
+    if (transition !== null) return;
+    const pendingTarget = pendingScrollTargetRef.current;
+    const shouldTriggerAboutZoom = pendingAboutZoomAfterRouteRef.current;
+    if (!pendingTarget && !shouldTriggerAboutZoom) return;
+    pendingScrollTargetRef.current = null;
+    pendingAboutZoomAfterRouteRef.current = false;
+
+    if (pendingTarget === '__top__' || !pendingTarget) {
+      smoothScroll.jumpToY(0);
+    } else {
+      const sectionEl = document.getElementById(pendingTarget);
+      if (sectionEl) {
+        const sectionDocTop = sectionEl.getBoundingClientRect().top + window.scrollY;
+        smoothScroll.jumpToY(
+          computeSectionScrollY(sectionDocTop, getSectionScrollOffsetPx(pendingTarget)),
+        );
+      } else {
+        smoothScroll.jumpToY(0);
+      }
+    }
+
+    if (shouldTriggerAboutZoom) {
+      requestOtherWorldAutoZoom();
+    }
+  }, [currentRoute, requestOtherWorldAutoZoom, smoothScroll, transition]);
+
+  // Sync browser Back/Forward with the same 4-phase page-as-card transition
+  useEffect(() => {
+    const handlePopState = () => {
+      const nextRoute = parseAppRouteFromLocation(
+        window.location.pathname,
+        VALID_PROJECT_IDS,
+      );
+      const returningFromCaseStudyToWork =
+        isCaseStudyRoute(currentRouteRef.current) && nextRoute === 'work';
+      navigateToRoute(nextRoute, {
+        skipPushState: true,
+        targetSectionId: returningFromCaseStudyToWork ? 'work' : undefined,
+      });
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [navigateToRoute]);
 
   const handleOpenContact = useCallback(() => setContactOpen(true), []);
   const handleCloseContact = useCallback(() => setContactOpen(false), []);
+  const handleOpenCvDrawer = useCallback(() => setCvDrawerOpen(true), []);
+  const handleCloseCvDrawer = useCallback(() => setCvDrawerOpen(false), []);
+
+  const handleOpenCaseStudy = useCallback(
+    (projectId: string) => {
+      navigateToRoute(createCaseStudyRoute(projectId));
+    },
+    [navigateToRoute],
+  );
 
   const handleSelectNavLink = useCallback(
     (item: NavLinkItem) => {
-      setActiveNav(item.id);
-      if (item.id === 'about' || item.id === 'work') {
-        const sectionEl = document.getElementById(item.id);
-        if (sectionEl) {
-          const targetY = Math.max(
-            0,
-            sectionEl.getBoundingClientRect().top + window.scrollY - 76,
-          );
-          smoothScroll.scrollToY(targetY);
+      if (item.id === 'work') {
+        if (currentRouteRef.current === 'work') {
+          releaseOtherWorldLock();
+          const sectionEl = document.getElementById('work');
+          if (sectionEl) {
+            const targetY = Math.max(
+              0,
+              sectionEl.getBoundingClientRect().top + window.scrollY - 76,
+            );
+            smoothScroll.scrollToY(targetY);
+            return;
+          }
+        }
+        navigateToRoute('work');
+        return;
+      }
+
+      if (item.id === 'about') {
+        const action = resolveAboutNavAction(currentRouteRef.current);
+        if (action.type === 'scroll-and-zoom-other-world') {
+          requestOtherWorldAutoZoom();
           return;
         }
+        pendingAboutZoomAfterRouteRef.current = true;
+        navigateToRoute(action.targetRoute, {
+          targetSectionId: action.targetSectionId,
+        });
+        return;
       }
-      showNotice(`${item.label} section is planned for the next iteration.`);
+
+      if (item.id === 'workflow') {
+        navigateToRoute('workflow');
+      }
     },
-    [showNotice, smoothScroll],
+    [
+      navigateToRoute,
+      releaseOtherWorldLock,
+      requestOtherWorldAutoZoom,
+      smoothScroll,
+    ],
   );
 
   const handleBrandClick = useCallback(() => {
-    setActiveNav(null);
+    if (currentRouteRef.current !== 'work') {
+      navigateToRoute('work');
+      return;
+    }
+    releaseOtherWorldLock();
     smoothScroll.scrollToY(0);
-  }, [smoothScroll]);
+  }, [navigateToRoute, releaseOtherWorldLock, smoothScroll]);
 
   const handleResumeClick = useCallback(() => {
     showNotice('Downloading resume PDF…');
   }, [showNotice]);
 
+  // Nav pills update to target route during Phase 4 (zoom-in) or reduced-crossfade; dim+blur during Phases 1-3
+  const navDimmed =
+    transition !== null &&
+    transition.phase !== 'zoom-in' &&
+    transition.phase !== 'reduced-crossfade';
+
+  const displayedAppRoute: AppRouteId =
+    transition &&
+    (transition.phase === 'zoom-in' || transition.phase === 'reduced-crossfade')
+      ? transition.toRoute
+      : currentRoute;
+
+  const isViewingCaseStudy = isCaseStudyRoute(displayedAppRoute);
+  const topLevelNavRoute: PortfolioRouteId = isCaseStudyRoute(displayedAppRoute)
+    ? 'work'
+    : displayedAppRoute;
+
+  // Hide global top/bottom nav & edge arrows on case study pages (and while entering one in Phase 4)
+  const hideGlobalChrome =
+    isViewingCaseStudy ||
+    (transition !== null &&
+      isCaseStudyRoute(transition.toRoute) &&
+      transition.phase === 'zoom-in');
+
+  const renderFooter = useCallback(
+    () => <SiteFooter onCopyNotice={showNotice} />,
+    [showNotice],
+  );
+
+  const renderPage = useCallback(
+    (route: AppRouteId) => {
+      const caseStudyId = extractCaseStudyId(route);
+      if (caseStudyId) {
+        const project =
+          SELECTED_WORK_PROJECTS.find((p) => p.id === caseStudyId) ??
+          SELECTED_WORK_PROJECTS[0];
+        return (
+          <CaseStudyPage
+            project={project}
+            onBackToWork={() => navigateToRoute('work', { targetSectionId: 'work' })}
+            onOpenNextProject={handleOpenCaseStudy}
+          />
+        );
+      }
+
+      if (route === 'workflow') {
+        return (
+          <>
+            <WorkflowPage
+              onSayHi={handleOpenContact}
+              onGoToWork={() => navigateToRoute('work')}
+            />
+            {renderFooter()}
+          </>
+        );
+      }
+
+      return (
+        <>
+          <HeroSection
+            onSayHi={handleOpenContact}
+            onResumeClick={handleResumeClick}
+          />
+
+          <div
+            aria-hidden="true"
+            data-testid="hero-work-divider"
+            className="w-full max-w-[1140px] mx-auto px-6 sm:px-10 lg:px-12"
+          >
+            <div className="h-px w-full bg-black/[0.07]" />
+          </div>
+
+          <SelectedWorkSection onOpenCaseStudy={handleOpenCaseStudy} />
+
+          <OtherWorldTransitionSection
+            subscribeScrollProgress={smoothScroll.subscribe}
+            scrollToY={smoothScroll.scrollToY}
+            jumpToY={smoothScroll.jumpToY}
+            notifyScrollIntent={smoothScroll.notifyScrollIntent}
+            autoZoomRequestId={transition === null ? aboutZoomRequestId : null}
+            onConsumeAutoZoomRequest={consumeOtherWorldAutoZoom}
+            releaseLockSeq={releaseOtherWorldLockSeq}
+          />
+
+          <ExperienceSection />
+
+          {renderFooter()}
+        </>
+      );
+    },
+    [
+      aboutZoomRequestId,
+      consumeOtherWorldAutoZoom,
+      handleOpenCaseStudy,
+      handleOpenContact,
+      handleResumeClick,
+      navigateToRoute,
+      releaseOtherWorldLockSeq,
+      renderFooter,
+      smoothScroll.jumpToY,
+      smoothScroll.notifyScrollIntent,
+      smoothScroll.scrollToY,
+      smoothScroll.subscribe,
+      transition,
+    ],
+  );
+
   return (
-    <div className="min-h-screen bg-[#FCFCFB] text-[#111111] flex flex-col">
-      <DynamicNavbar
-        activeLink={activeNav}
-        onSelectNavLink={handleSelectNavLink}
-        onOpenContact={handleOpenContact}
-        onBrandClick={handleBrandClick}
-        subscribeScrollProgress={smoothScroll.subscribe}
-      />
+    <div
+      className={[
+        'min-h-screen text-[#111111] flex flex-col',
+        isViewingCaseStudy ? 'bg-white' : 'bg-[#FCFCFB]',
+      ].join(' ')}
+    >
+      {!hideGlobalChrome && (
+        <DynamicNavbar
+          activeLink={topLevelNavRoute}
+          isDimmed={navDimmed}
+          onSelectNavLink={handleSelectNavLink}
+          onOpenContact={handleOpenContact}
+          onBrandClick={handleBrandClick}
+          subscribeScrollProgress={smoothScroll.subscribe}
+        />
+      )}
 
       <main className="flex-1">
-        <HeroSection
-          onSayHi={handleOpenContact}
-          onResumeClick={handleResumeClick}
+        <PageTransitionStage
+          currentRoute={currentRoute}
+          transition={transition}
+          reducedMotion={prefersReducedMotion}
+          renderPage={renderPage}
         />
-
-        <SelectedWorkSection onProjectModalChange={setProjectModalOpen} />
-
-        <OtherWorldTransitionSection
-          subscribeScrollProgress={smoothScroll.subscribe}
-          onModalOpenChange={setHobbiesModalOpen}
-        />
-
-        <AboutSection />
-
-        <footer className="w-full max-w-[1140px] mx-auto px-6 sm:px-10 lg:px-12">
-          <div className="border-t border-black/[0.06] py-10 sm:py-12 flex items-center justify-between text-[13px] text-[#86868B]">
-            <span>© {new Date().getFullYear()} Karthikeyan</span>
-            <button
-              type="button"
-              onClick={handleBrandClick}
-              className="inline-flex items-center gap-1.5 text-[#515154] hover:text-[#111111] transition-colors cursor-pointer py-1"
-            >
-              <span>Back to top</span>
-              <ArrowUp className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-        </footer>
       </main>
+
+      {!hideGlobalChrome && (
+        <FloatingCvPeek
+          isDimmed={navDimmed}
+          isDrawerOpen={cvDrawerOpen}
+          onOpenCvDrawer={handleOpenCvDrawer}
+        />
+      )}
+
+      {!hideGlobalChrome && (
+        <EdgeRouteArrows
+          currentRoute={topLevelNavRoute}
+          disabled={transition !== null || contactOpen || cvDrawerOpen}
+          reducedMotion={prefersReducedMotion}
+          onSelectRoute={(route) => navigateToRoute(route)}
+        />
+      )}
+
+      <CvSideDrawer
+        open={cvDrawerOpen}
+        onClose={handleCloseCvDrawer}
+        reducedMotion={prefersReducedMotion}
+      />
 
       {contactOpen && (
         <Suspense fallback={null}>

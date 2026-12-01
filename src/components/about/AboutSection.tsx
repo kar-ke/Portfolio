@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlignLeft, ListFilter } from 'lucide-react';
 import {
   ABOUT_STORY_PARAGRAPHS,
@@ -12,9 +12,23 @@ interface ThumbMetrics {
   ready: boolean;
 }
 
-export const AboutSection = memo(function AboutSection() {
+interface AboutSectionProps {
+  sectionId?: string;
+  className?: string;
+  variant?: 'default' | 'frosted-overlay';
+  externalMode?: AboutReadingMode;
+  onModeChange?: (mode: AboutReadingMode) => void;
+}
+
+export const AboutSection = memo(function AboutSection({
+  sectionId = 'about',
+  className = '',
+  variant = 'default',
+  externalMode,
+  onModeChange,
+}: AboutSectionProps) {
   const prefersReducedMotion = usePrefersReducedMotion();
-  const [mode, setMode] = useState<AboutReadingMode>('story');
+  const [mode, setMode] = useState<AboutReadingMode>(externalMode ?? 'story');
   const [flowPulseKey, setFlowPulseKey] = useState(0);
 
   const trackRef = useRef<HTMLDivElement>(null);
@@ -54,19 +68,33 @@ export const AboutSection = memo(function AboutSection() {
     return () => observer.disconnect();
   }, [mode, syncThumb]);
 
-  const handleSelectMode = (nextMode: AboutReadingMode) => {
-    if (nextMode === mode) return;
-    setMode(nextMode);
-    if (!prefersReducedMotion) {
-      setFlowPulseKey((k) => k + 1);
-    }
-  };
+  const handleSelectMode = useCallback(
+    (nextMode: AboutReadingMode, notifyParent = false) => {
+      setMode((prev) => {
+        if (nextMode === prev) return prev;
+        if (!prefersReducedMotion) {
+          setFlowPulseKey((k) => k + 1);
+        }
+        return nextMode;
+      });
+      if (notifyParent) {
+        onModeChange?.(nextMode);
+      }
+    },
+    [onModeChange, prefersReducedMotion],
+  );
+
+  // Sync scroll-driven Story <-> TL;DR switches while preserving direct user clicks inside a zone
+  useEffect(() => {
+    if (!externalMode) return;
+    handleSelectMode(externalMode, false);
+  }, [externalMode, handleSelectMode]);
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
       event.preventDefault();
       const next: AboutReadingMode = mode === 'story' ? 'tldr' : 'story';
-      handleSelectMode(next);
+      handleSelectMode(next, true);
       if (next === 'story') {
         storyBtnRef.current?.focus();
       } else {
@@ -76,22 +104,48 @@ export const AboutSection = memo(function AboutSection() {
   };
 
   const isTldr = mode === 'tldr';
+  const isFrostedOverlay = variant === 'frosted-overlay';
 
   return (
     <section
-      id="about"
-      aria-labelledby="about-heading"
+      id={sectionId}
+      aria-labelledby={`${sectionId}-heading`}
       data-testid="about-section"
       data-reading-mode={mode}
-      className="relative w-full scroll-mt-24"
+      data-about-variant={variant}
+      className={['relative w-full scroll-mt-24', className].filter(Boolean).join(' ')}
     >
-      <div className="w-full max-w-[1140px] mx-auto px-6 sm:px-10 lg:px-12">
-        <div className="py-16 sm:py-22 lg:py-26">
-          <div className="max-w-[780px] mx-auto">
+      <div className="w-full max-w-[1140px] mx-auto px-5 sm:px-8 lg:px-12">
+        <div
+          className={
+            isFrostedOverlay
+              ? 'py-0'
+              : 'py-16 sm:py-22 lg:py-26'
+          }
+        >
+          <div
+            data-testid={isFrostedOverlay ? 'about-frosted-card' : undefined}
+            className={
+              isFrostedOverlay
+                ? [
+                    'max-w-[880px] mx-auto',
+                    'rounded-[28px] px-7 py-6 sm:px-10 sm:py-8 lg:px-12 lg:py-9',
+                    'bg-[#FCFCFB] border border-black/[0.07]',
+                    'shadow-[0_24px_64px_-24px_rgba(17,17,17,0.16),0_2px_8px_rgba(17,17,17,0.04)]',
+                    'max-h-[calc(100svh-32px)] overflow-y-auto',
+                  ].join(' ')
+                : 'max-w-[780px] mx-auto'
+            }
+          >
             {/* Header row: About me heading + plain frosted-white rounded liquid toggle */}
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-9 sm:mb-11">
+            <div
+              className={[
+                'flex flex-wrap items-center justify-between gap-4',
+                isFrostedOverlay ? 'mb-5 sm:mb-6' : 'mb-9 sm:mb-11',
+              ].join(' ')}
+            >
               <h2
-                id="about-heading"
+                id={`${sectionId}-heading`}
                 className="text-[22px] sm:text-[25px] lg:text-[27px] font-bold tracking-[-0.03em] leading-[1.16] text-[#1D1D1F]"
               >
                 About me
@@ -152,7 +206,7 @@ export const AboutSection = memo(function AboutSection() {
                   aria-selected={!isTldr}
                   aria-controls="about-story-panel"
                   data-testid="about-toggle-story"
-                  onClick={() => handleSelectMode('story')}
+                  onClick={() => handleSelectMode('story', true)}
                   className={[
                     'relative z-10 inline-flex items-center justify-center gap-1.5 h-[34px] sm:h-[36px] px-4 rounded-full',
                     'text-[13.5px] tracking-[-0.01em] whitespace-nowrap cursor-pointer',
@@ -178,7 +232,7 @@ export const AboutSection = memo(function AboutSection() {
                   aria-selected={isTldr}
                   aria-controls="about-story-panel"
                   data-testid="about-toggle-tldr"
-                  onClick={() => handleSelectMode('tldr')}
+                  onClick={() => handleSelectMode('tldr', true)}
                   className={[
                     'relative z-10 inline-flex items-center justify-center gap-1.5 h-[34px] sm:h-[36px] px-4 rounded-full',
                     'text-[13.5px] tracking-[-0.01em] whitespace-nowrap cursor-pointer',
@@ -198,48 +252,68 @@ export const AboutSection = memo(function AboutSection() {
               </div>
             </div>
 
-            {/* Editorial Story / In-Place TL;DR Prose — Apple soft readable charcoal & default body size */}
+            {/* Editorial Story / In-Place TL;DR Light-Blue Marker Highlights */}
             <div
               id="about-story-panel"
               role="tabpanel"
               aria-labelledby={isTldr ? 'about-tab-tldr' : 'about-tab-story'}
-              className="space-y-6 text-[16px] sm:text-[17px] leading-[1.72] tracking-[-0.008em] font-medium text-[#424245]"
+              className={
+                isFrostedOverlay
+                  ? 'space-y-4 sm:space-y-[18px] text-[15px] sm:text-[16px] leading-[1.64] tracking-[-0.008em] font-medium text-[#424245]'
+                  : 'space-y-6 text-[16px] sm:text-[17px] leading-[1.72] tracking-[-0.008em] font-medium text-[#424245]'
+              }
             >
-              {ABOUT_STORY_PARAGRAPHS.map((paragraph) => (
-                <p key={paragraph.id}>
-                  {paragraph.segments.map((segment, segmentIndex) => {
-                    const shouldRedact = isTldr && !segment.keepInTldr;
+              {(() => {
+                let highlightOrder = 0;
+                return ABOUT_STORY_PARAGRAPHS.map((paragraph) => (
+                  <p key={paragraph.id}>
+                    {paragraph.segments.map((segment, segmentIndex) => {
+                      if (segment.keepInTldr) {
+                        const orderIndex = highlightOrder++;
+                        return (
+                          <span
+                            key={`${paragraph.id}-${segmentIndex}`}
+                            data-tldr-keep="true"
+                            data-tldr-highlighted={isTldr ? 'true' : 'false'}
+                            style={
+                              !prefersReducedMotion
+                                ? {
+                                    transitionDelay: isTldr
+                                      ? `${orderIndex * 70}ms`
+                                      : '0ms',
+                                  }
+                                : undefined
+                            }
+                            className={[
+                              'story-marker-span',
+                              isTldr
+                                ? 'story-marker-span--active'
+                                : 'text-[#424245]',
+                            ].join(' ')}
+                          >
+                            {segment.text}
+                          </span>
+                        );
+                      }
 
-                    if (segment.keepInTldr) {
                       return (
                         <span
                           key={`${paragraph.id}-${segmentIndex}`}
-                          data-tldr-keep="true"
+                          data-tldr-muted={isTldr ? 'true' : 'false'}
                           className={[
-                            'transition-colors duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]',
-                            isTldr ? 'text-[#2C2C2E]' : 'text-[#424245]',
-                          ].join(' ')}
+                            'story-secondary-span text-[#424245]',
+                            isTldr ? 'story-secondary-span--dimmed' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
                         >
                           {segment.text}
                         </span>
                       );
-                    }
-
-                    return (
-                      <span
-                        key={`${paragraph.id}-${segmentIndex}`}
-                        data-tldr-redacted={shouldRedact ? 'true' : 'false'}
-                        className={[
-                          'story-redact-span',
-                          shouldRedact ? 'story-redact-span--struck' : '',
-                        ].join(' ')}
-                      >
-                        {segment.text}
-                      </span>
-                    );
-                  })}
-                </p>
-              ))}
+                    })}
+                  </p>
+                ));
+              })()}
             </div>
           </div>
         </div>

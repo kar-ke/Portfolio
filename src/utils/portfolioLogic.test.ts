@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ABOUT_STORY_PARAGRAPHS,
+  EDUCATION_ITEMS,
+  EXPERIENCE_ROLES,
+  EXPERIENCE_SKILLS,
   getFullAboutText,
   getTldrAboutText,
   MULTILINGUAL_GREETINGS,
@@ -17,14 +20,18 @@ import {
   stepTypewriterState,
 } from './typewriter';
 import {
+  computeNavbarHideState,
+  computeNavbarHideStateFromIntent,
   computeNavbarWidthPx,
   computeSmoothNavbarProgressStep,
   computeSmoothScrollStep,
   computeSyncedNavbarProgress,
+  createInitialNavbarHideState,
   easeNavbarProgress,
   formatISTTime,
   NAVBAR_WIDTHS,
   SYNCED_NAVBAR_CONFIG,
+  syncNavbarHideStateProgrammatic,
 } from './navbarState';
 import {
   computePolaroidTransform,
@@ -39,16 +46,71 @@ import {
   TOTAL_CYCLE_DURATION_MS,
   type HeroCursorAnchors,
 } from './figmaCursorTimeline';
-import { HOBBY_FOLDERS, OTHER_WORLD_COPY, OTHER_WORLD_STAMPS } from '../config/hobbies';
+import { OTHER_WORLD_COPY, PHOTO_WALL_CONFIG } from '../config/hobbies';
 import {
-  computeDeskViewBox,
-  computeFixedDeskMaxScale,
-  computeRunwayProgress,
-  computeSequentialStampIndex,
+  computeAboutCardStageFrame,
+  computeOtherWorldScrollProgress,
+  computeOtherWorldZoomFrame,
+  computePhotoWallFrostState,
+  computePhotoWallGrid,
+  computePhotoWallZoomProgress,
+  computePortalExitWidth,
+  computeRestingDeskViewBox,
+  computeTriggeredOtherWorldFrame,
   DESK_SVG_METRICS,
-  evaluateOtherWorldFrame,
-  OTHER_WORLD_TIMELINE,
+  formatSvgViewBox,
+  getNextTriggerStep,
+  isOtherWorldStageLocked,
 } from './otherWorldTimeline';
+import {
+  computeLabelSplitX,
+  computeWipeCellBlack,
+  easeWipeProgress,
+  generateShimmerSpecks,
+  PIXEL_WIPE_CONFIG,
+  SHIMMER_SPECK_SHADES,
+  stepShimmerSpecks,
+} from './pixelWipeEffect';
+import {
+  computeEdgeHoverSide,
+  computeSectionScrollY,
+  createCaseStudyRoute,
+  extractCaseStudyId,
+  getAdjacentRoutes,
+  getRevealDelaySec,
+  getRoutePath,
+  getSectionScrollOffsetPx,
+  isCaseStudyRoute,
+  PAGE_TRANSITION_TIMING,
+  parseAppRouteFromLocation,
+  parseRouteFromLocation,
+  PORTFOLIO_ROUTES,
+  resolveAboutNavAction,
+  SELECTED_WORK_SCROLL_OFFSET_PX,
+} from './pageTransition';
+import {
+  computeSnakeTickMs,
+  createInitialSnakeState,
+  isOppositeDirection,
+  queueSnakeDirection,
+  SNAKE_GAME_CONFIG,
+  stepSnakeState,
+  type SnakeGameState,
+} from './snakeGame';
+import { computeCvDrawerWidthPx, CV_DRAWER_SIZING } from './cvDrawer';
+import {
+  canTriggerCvPrint,
+  computeThermalFeedProgress,
+  CV_PRINTER_TIMING,
+  CV_PRINTER_TOTAL_DURATION_MS,
+  evaluateCvPrinterFrame,
+  shouldTriggerCvDownload,
+} from './cvPrinter';
+import {
+  buildPrinterSoundSchedule,
+  computeSoundMasterGain,
+  CV_PRINTER_AUDIO_GAIN,
+} from './cvPrinterAudio';
 
 test('MULTILINGUAL_GREETINGS, NAV_LINKS, and contact details match requested configuration', () => {
   const texts = MULTILINGUAL_GREETINGS.map((g) => g.text);
@@ -77,6 +139,7 @@ test('MULTILINGUAL_GREETINGS, NAV_LINKS, and contact details match requested con
     NAV_LINKS.map((l) => l.label),
     ['About', 'Work', 'Workflow'],
   );
+  assert.equal(NAV_LINKS.find((l) => l.id === 'about')?.href, '#other-world');
   assert.equal(PORTFOLIO_COPY.brandName, 'Karke');
   assert.equal(PORTFOLIO_COPY.nameHeading, 'I am Karthikeyan');
   assert.equal(PORTFOLIO_COPY.contactEmail, 'karthikramesh.work@gmail.com');
@@ -145,18 +208,18 @@ test('typewriter state machine cycles cleanly from Hello through Guten Tag and l
   assert.equal(wrapState.phase, 'typing');
 });
 
-test('Smooth scroll and secondary navbar damping glide slowly and settle cleanly', () => {
+test('Smooth scroll and secondary navbar damping respond briskly and settle cleanly', () => {
   const step1 = computeSmoothScrollStep(0, 300, 16.667);
-  // Slower damping (< 6% per 60fps frame) ensures unhurried, silky scroll glide
-  assert.ok(step1.nextY > 0 && step1.nextY < 20, `Expected gentle single-frame scroll step, got ${step1.nextY}`);
+  // Responsive damping (~14% per 60fps frame) feels crisp while keeping smooth inertia
+  assert.ok(step1.nextY >= 30 && step1.nextY <= 70, `Expected responsive single-frame scroll step, got ${step1.nextY}`);
   assert.equal(step1.settled, false);
 
-  const settledStep = computeSmoothScrollStep(299.9, 300, 16.667);
+  const settledStep = computeSmoothScrollStep(299.8, 300, 16.667);
   assert.equal(settledStep.nextY, 300);
   assert.equal(settledStep.settled, true);
 
   const navStep1 = computeSmoothNavbarProgressStep(0, 1, 16.667);
-  assert.ok(navStep1.nextProgress > 0 && navStep1.nextProgress < 0.08, `Expected slow navbar frame step, got ${navStep1.nextProgress}`);
+  assert.ok(navStep1.nextProgress >= 0.08 && navStep1.nextProgress <= 0.2, `Expected responsive navbar frame step, got ${navStep1.nextProgress}`);
   assert.equal(navStep1.settled, false);
 
   const navSettled = computeSmoothNavbarProgressStep(0.9995, 1, 16.667);
@@ -196,6 +259,55 @@ test('Synced navbar width has exact +100px relaxed default space and smooth sine
   progress = computeSyncedNavbarProgress(progress, 4, 340);
   assert.equal(progress, 0);
   assert.equal(computeNavbarWidthPx(progress), NAVBAR_WIDTHS.expandedPx);
+});
+
+test('Navbar hides smoothly upon reaching #other-world and returns on scroll up', () => {
+  let state = createInitialNavbarHideState(0);
+
+  // Above #other-world -> always visible
+  state = computeNavbarHideState(state, 1200, 600);
+  assert.equal(state.hidden, false);
+  assert.equal(state.wasInHideZone, false);
+
+  // Reaches #other-world -> immediately hides above viewport
+  state = computeNavbarHideState(state, 2400, 80);
+  assert.equal(state.hidden, true);
+  assert.equal(state.wasInHideZone, true);
+
+  // Continuing downward inside #other-world -> stays hidden
+  state = computeNavbarHideState(state, 2800, -320);
+  assert.equal(state.hidden, true);
+
+  // Tiny jitter upward (< 8px) -> does not flicker open
+  state = computeNavbarHideState(state, 2796, -316);
+  assert.equal(state.hidden, true);
+
+  // Deliberate scroll up (>= 8px) -> brings navbar smoothly back down
+  state = computeNavbarHideState(state, 2784, -304);
+  assert.equal(state.hidden, false);
+
+  // Scrolling down again (>= 8px) while inside #other-world -> hides again
+  state = computeNavbarHideState(state, 2804, -324);
+  assert.equal(state.hidden, true);
+
+  // Programmatic section-lock snap-back (smaller scrollY) must NEVER falsely reveal the navbar
+  state = syncNavbarHideStateProgrammatic(state, 2770, 0);
+  assert.equal(state.hidden, true);
+  assert.equal(state.lastScrollY, 2770);
+
+  // Intercepted upward scroll inside locked #other-world brings navbar smoothly down
+  state = computeNavbarHideStateFromIntent(state, 2770, 0, 'up');
+  assert.equal(state.hidden, false);
+  assert.equal(state.wasInHideZone, true);
+
+  // Intercepted downward scroll inside locked #other-world hides navbar again
+  state = computeNavbarHideStateFromIntent(state, 2770, 0, 'down');
+  assert.equal(state.hidden, true);
+
+  // Scrolling back above #other-world -> always visible again
+  state = computeNavbarHideState(state, 1800, 420);
+  assert.equal(state.hidden, false);
+  assert.equal(state.wasInHideZone, false);
 });
 
 test('Polaroid transform keeps rotation constant on hover and applies subtle parallax + smooth lerp', () => {
@@ -320,94 +432,657 @@ test('SELECTED_WORK_PROJECTS provides 4 authentic projects with complete case st
     assert.ok(project.highlightBadge.length > 5);
     assert.equal(project.badges.length, 2);
     assert.ok(project.ctaLabel.length > 0);
+    assert.ok(project.eyebrow.length > 0);
+    assert.ok(project.subtitle.length > 10);
+    assert.ok(project.team.length > 3);
     assert.ok(project.caseStudyPoints.length >= 3);
     assert.ok(project.deliverables.length >= 2);
   }
 });
 
-test('Other World scroll timeline zooms hand-drawn desk into laptop screen, loops stamps 01->02->03 until zoomEnd, then cross-fades hobbies', () => {
-  const maxScale = computeFixedDeskMaxScale(1440, 900);
-  assert.ok(maxScale >= 6.0 && maxScale <= 12.0, `Expected crisp laptop-bezel max scale, got ${maxScale}`);
+test('Other World zooms through monitor square window into full-screen 100x100 photo wall carousel', () => {
+  // Resting viewBox stays centered on the hand-drawn desk with no zoom distortion
+  const restBox = computeRestingDeskViewBox(1440, 900);
+  const centerX = restBox.x + restBox.width / 2;
+  const centerY = restBox.y + restBox.height / 2;
+  assert.ok(Math.abs(centerX - DESK_SVG_METRICS.deskCenterX) < 1e-6);
+  assert.ok(Math.abs(centerY - DESK_SVG_METRICS.deskCenterY) < 1e-6);
+  assert.ok(restBox.width > DESK_SVG_METRICS.fullWidth);
 
-  // Native SVG viewBox centers on desk at rest and shifts smoothly onto laptop screen at max zoom
-  const startBox = computeDeskViewBox(1440, 900, 0);
-  const endBox = computeDeskViewBox(1440, 900, 1);
-  assert.ok(Math.abs(startBox.x + startBox.width / 2 - DESK_SVG_METRICS.deskCenterX) < 0.01);
-  assert.ok(Math.abs(endBox.x + endBox.width / 2 - DESK_SVG_METRICS.laptopCenterX) < 0.01);
-  assert.ok(Math.abs(endBox.y + endBox.height / 2 - DESK_SVG_METRICS.laptopCenterY) < 0.01);
-  assert.ok(endBox.width < startBox.width / 6);
+  // Scroll progress clamps cleanly across 310svh runway (210svh = 1890px at 900px vh)
+  assert.equal(computeOtherWorldScrollProgress(200, 2790, 900), 0);
+  assert.equal(computeOtherWorldScrollProgress(0, 2790, 900), 0);
+  assert.ok(Math.abs(computeOtherWorldScrollProgress(-945, 2790, 900) - 0.5) < 1e-6);
+  assert.equal(computeOtherWorldScrollProgress(-1890, 2790, 900), 1);
+  assert.equal(computeOtherWorldScrollProgress(-2400, 2790, 900), 1);
+  assert.equal(computeOtherWorldScrollProgress(Number.NaN, 2790, 900), 0);
 
-  // Frame 1 (Arrival at sticky lock: progress = 0)
-  const start = evaluateOtherWorldFrame(0, maxScale, false);
-  assert.equal(start.textOpacity, 1);
-  assert.equal(start.textSpreadPx, 0);
-  assert.equal(start.cueOpacity, 1);
-  assert.equal(start.deskScale, 1);
-  assert.equal(start.deskOpacity, 1);
-  assert.equal(start.hobbiesOpacity, 0);
-  assert.equal(start.hobbiesInteractive, false);
+  // Start state: resting desk sketch with paper veil covering window and photo wall hidden
+  const startFrame = computeOtherWorldZoomFrame(0, 1440, 900);
+  assert.equal(startFrame.phase, 'zoom');
+  assert.equal(startFrame.sceneTextOpacity, 1);
+  assert.equal(startFrame.windowVeilOpacity, 1);
+  assert.equal(startFrame.deskOpacity, 1);
+  assert.equal(startFrame.photoWallOpacity, 0);
+  assert.equal(formatSvgViewBox(startFrame.viewBox), formatSvgViewBox(restBox));
 
-  // Quarter zoom: text stays fixed with zero separate spread while softly fading
-  const quarterZoom = evaluateOtherWorldFrame(0.18, maxScale, false);
-  assert.equal(quarterZoom.textSpreadPx, 0);
-  assert.ok(quarterZoom.textOpacity > 0.1 && quarterZoom.textOpacity < 0.8);
+  // Early scroll (p = 0.14): zero early sideways drift and headlines remain 100% readable
+  const earlyFrame = computeOtherWorldZoomFrame(0.14, 1440, 900);
+  const earlyCenterX = earlyFrame.viewBox.x + earlyFrame.viewBox.width / 2;
+  const deskScreenDriftAtEarly = Math.abs(
+    (DESK_SVG_METRICS.deskCenterX - earlyCenterX) / earlyFrame.viewBox.width,
+  );
+  assert.equal(earlyFrame.sceneTextOpacity, 1);
+  assert.ok(deskScreenDriftAtEarly < 0.005, `Expected near-zero early drift, got ${deskScreenDriftAtEarly}`);
 
-  // Halfway through zoom: text faded out while stamp keeps zooming at full opacity
-  const afterTextFade = evaluateOtherWorldFrame(OTHER_WORLD_TIMELINE.textFadeEnd, maxScale, false);
-  assert.equal(afterTextFade.textOpacity, 0);
-  assert.equal(afterTextFade.textSpreadPx, 0);
-  assert.equal(afterTextFade.cueOpacity, 0);
-  assert.ok(afterTextFade.deskScale > 1.3 && afterTextFade.deskScale < maxScale);
-  assert.equal(afterTextFade.deskOpacity, 1);
-  assert.equal(afterTextFade.hobbiesOpacity, 0);
+  // Mid-portal (p = 0.45): veil has lifted so live moving photo wall peeks through the square window
+  const portalFrame = computeOtherWorldZoomFrame(0.45, 1440, 900);
+  assert.equal(portalFrame.phase, 'portal');
+  assert.equal(portalFrame.sceneTextOpacity, 0);
+  assert.equal(portalFrame.windowVeilOpacity, 0);
+  assert.equal(portalFrame.deskOpacity, 1);
+  assert.equal(portalFrame.photoWallOpacity, 1);
 
-  // Fixed zoom locked at zoomEnd = 0.70 while stamp dissolves into hobbies
-  const atFixedZoom = evaluateOtherWorldFrame(OTHER_WORLD_TIMELINE.zoomEnd, maxScale, false);
-  const duringDissolve = evaluateOtherWorldFrame(0.84, maxScale, false);
-  assert.equal(atFixedZoom.deskScale, maxScale);
-  assert.equal(duringDissolve.deskScale, maxScale, 'Zoom must remain locked at fixed scale during fade-out');
-  assert.ok(duringDissolve.deskOpacity > 0 && duringDissolve.deskOpacity < 1);
-  assert.ok(duringDissolve.hobbiesOpacity > 0 && duringDissolve.hobbiesOpacity < 1);
-  assert.equal(duringDissolve.hobbiesInteractive, true);
+  // Portal exit clears all 4 viewport corners inside the rounded square window on both desktop & mobile
+  const desktopExitW = computePortalExitWidth(1440, 900);
+  assert.ok(desktopExitW <= DESK_SVG_METRICS.portalClearMaxWidth);
+  assert.ok(desktopExitW / (1440 / 900) <= DESK_SVG_METRICS.portalClearMaxHeight + 1e-6);
 
-  // Complete reveal at progress = 1
-  const end = evaluateOtherWorldFrame(1, maxScale, false);
-  assert.equal(end.deskScale, maxScale);
-  assert.equal(end.deskOpacity, 0);
-  assert.equal(end.hobbiesOpacity, 1);
-  assert.equal(end.hobbiesTranslateY, 0);
-  assert.equal(end.hobbiesInteractive, true);
+  const mobileExitW = computePortalExitWidth(390, 844);
+  assert.ok(mobileExitW <= DESK_SVG_METRICS.portalClearMaxWidth);
+  assert.ok(mobileExitW / (390 / 844) <= DESK_SVG_METRICS.portalClearMaxHeight + 1e-6);
 
-  // Runway progress helper clamps cleanly
-  assert.equal(computeRunwayProgress(200, 3200, 900), 0);
-  assert.equal(computeRunwayProgress(-1150, 3200, 900), 0.5);
-  assert.equal(computeRunwayProgress(-2500, 3200, 900), 1);
+  // Full photo wall stage (p = 1.0): desk dissolved cleanly, full-screen photo wall at scale 1
+  const wallFrame = computeOtherWorldZoomFrame(1, 1440, 900);
+  assert.equal(wallFrame.phase, 'wall');
+  assert.equal(wallFrame.deskOpacity, 0);
+  assert.equal(wallFrame.photoWallOpacity, 1);
+  assert.equal(wallFrame.photoWallScale, 1);
 
-  // Reduced motion bypasses pinning with full visibility
-  const reduced = evaluateOtherWorldFrame(0.2, maxScale, true);
-  assert.equal(reduced.deskScale, 1);
-  assert.equal(reduced.hobbiesOpacity, 1);
-  assert.equal(reduced.hobbiesInteractive, true);
+  // Photo wall fills full 1440x900 viewport with 100+ 100x100 solid grey tiles
+  assert.equal(PHOTO_WALL_CONFIG.tileSizePx, 100);
+  assert.equal(PHOTO_WALL_CONFIG.placeholderColor, '#D4D4D8');
+  const grid = computePhotoWallGrid(1440, 900, PHOTO_WALL_CONFIG.tileSizePx, PHOTO_WALL_CONFIG.gapPx);
+  assert.ok(grid.visibleTileCount >= 100, `Expected 100+ visible tiles on desktop, got ${grid.visibleTileCount}`);
+  assert.ok(grid.colsPerLoop * grid.pitchPx > 1440);
+  assert.ok(grid.rows * grid.pitchPx > 900);
 
-  // Exact copy, 3 ordered stamps, and 3 hobby folders
+  // Exact copy preserved for Welcome to my other world lockup
   assert.equal(OTHER_WORLD_COPY.leftLine1, 'Welcome');
   assert.equal(OTHER_WORLD_COPY.rightLine1, 'to my');
   assert.equal(OTHER_WORLD_COPY.leftLine2, 'other');
   assert.equal(OTHER_WORLD_COPY.rightLine2, 'world');
   assert.equal(OTHER_WORLD_COPY.leftSubtitle, 'Off the screen,');
   assert.equal(OTHER_WORLD_COPY.rightSubtitle, 'still very much me');
-  assert.equal(OTHER_WORLD_STAMPS.length, 3);
-  assert.equal(HOBBY_FOLDERS.length, 3);
-  assert.ok(HOBBY_FOLDERS.every((f) => f.cards.length === 3));
-
-  // Sequential one-by-one stamp loop (0 -> 1 -> 2 -> 0 ...) across zoom, then holds at zoomEnd
-  const step = OTHER_WORLD_TIMELINE.stampLoopStep;
-  assert.equal(computeSequentialStampIndex(0, 3), 0);
-  assert.equal(computeSequentialStampIndex(step * 1.1, 3), 1);
-  assert.equal(computeSequentialStampIndex(step * 2.1, 3), 2);
-  assert.equal(computeSequentialStampIndex(step * 3.1, 3), 0);
-  assert.equal(
-    computeSequentialStampIndex(0.9, 3),
-    computeSequentialStampIndex(OTHER_WORLD_TIMELINE.zoomEnd, 3),
-  );
 });
+
+test('PixelWipeEffect sweeps crisp Bayer dither left-to-right, reverses right-to-left, and generates sparse top/right specks', () => {
+  const totalCols = 36;
+  const totalRows = 8;
+
+  // Progress 0: 100% light grey
+  for (let r = 0; r < totalRows; r++) {
+    for (let c = 0; c < totalCols; c++) {
+      assert.equal(computeWipeCellBlack(c, r, 0, totalCols), false);
+    }
+  }
+
+  // Progress 1: 100% black
+  for (let r = 0; r < totalRows; r++) {
+    for (let c = 0; c < totalCols; c++) {
+      assert.equal(computeWipeCellBlack(c, r, 1, totalCols), true);
+    }
+  }
+
+  // Mid-wipe (progress = 0.5): left edge solid black, right edge solid light grey, middle band dithered
+  assert.equal(computeWipeCellBlack(0, 0, 0.5, totalCols), true);
+  assert.equal(computeWipeCellBlack(totalCols - 1, 0, 0.5, totalCols), false);
+
+  let blackInMidBand = 0;
+  let greyInMidBand = 0;
+  const midStart = Math.floor(totalCols / 2) - 2;
+  for (let r = 0; r < totalRows; r++) {
+    for (let c = midStart; c < midStart + 4; c++) {
+      if (computeWipeCellBlack(c, r, 0.5, totalCols)) {
+        blackInMidBand++;
+      } else {
+        greyInMidBand++;
+      }
+    }
+  }
+  assert.ok(blackInMidBand > 0 && greyInMidBand > 0, 'Leading band must contain alternating black and grey cells');
+
+  // Reverse wipe (progress decreasing from 1 -> 0.85): right side clears to light grey before left side
+  assert.equal(computeWipeCellBlack(0, 0, 0.85, totalCols), true);
+  let rightSideGreyCount = 0;
+  for (let r = 0; r < totalRows; r++) {
+    if (!computeWipeCellBlack(totalCols - 1, r, 0.85, totalCols)) {
+      rightSideGreyCount++;
+    }
+  }
+  assert.ok(rightSideGreyCount > 0, 'Right-to-left reverse wipe must clear rightmost column first');
+
+  // Smooth symmetric wipe easing curve
+  assert.equal(easeWipeProgress(0), 0);
+  assert.ok(Math.abs(easeWipeProgress(0.5) - 0.5) < 1e-12);
+  assert.equal(easeWipeProgress(1), 1);
+  assert.ok(easeWipeProgress(0.25) < 0.25 && easeWipeProgress(0.75) > 0.75);
+
+  // Label split X tracks smoothly across button width at crisp integer pixel positions
+  assert.equal(computeLabelSplitX(0, 180), 0);
+  assert.equal(computeLabelSplitX(1, 180), 180);
+  const midSplit = computeLabelSplitX(0.5, 180);
+  assert.ok(midSplit > 60 && midSplit < 120);
+  assert.ok(Number.isInteger(midSplit));
+
+  // Shimmer specks: 15-25 specks, strictly monochrome shades, majority in top/right zones
+  let seed = 42;
+  const seededRng = () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+  const specks = generateShimmerSpecks(180, 44, PIXEL_WIPE_CONFIG.speckSizePx, seededRng);
+  assert.ok(specks.length >= 15 && specks.length <= 25, `Expected 15-25 specks, got ${specks.length}`);
+  assert.ok(specks.every((s) => (SHIMMER_SPECK_SHADES as readonly string[]).includes(s.color)));
+  const edgeSpecks = specks.filter((s) => s.zone === 'top' || s.zone === 'right').length;
+  assert.ok(edgeSpecks > specks.length * 0.5, 'Majority of static specks should sit near top and right edges');
+
+  // Stepped twinkle updates positions while staying in 15-25 range
+  const stepped = stepShimmerSpecks(specks, 180, 44, PIXEL_WIPE_CONFIG.speckSizePx, seededRng);
+  assert.ok(stepped.length >= 15 && stepped.length <= 25);
+});
+
+test('Page transition timing, staggered blur-in delays, cyclic routes, and edge arrows match specification', () => {
+  // Slower, smoother 4-phase sequence (~2.14s) with 0.80 card scale and 24px radius
+  assert.ok(
+    PAGE_TRANSITION_TIMING.totalDurationMs >= 1900 &&
+      PAGE_TRANSITION_TIMING.totalDurationMs <= 2400,
+  );
+  assert.equal(
+    PAGE_TRANSITION_TIMING.phase4StartMs + PAGE_TRANSITION_TIMING.phase4DurationMs,
+    PAGE_TRANSITION_TIMING.totalDurationMs,
+  );
+  assert.equal(PAGE_TRANSITION_TIMING.scaledCardScale, 0.8);
+  assert.equal(PAGE_TRANSITION_TIMING.scaledCardRadiusPx, 24);
+  assert.equal(PAGE_TRANSITION_TIMING.reducedCrossfadeMs, 200);
+
+  // Smooth overlap between Phase 1 -> Phase 2 and Phase 2 -> Phase 3
+  assert.ok(
+    PAGE_TRANSITION_TIMING.phase2StartMs <= PAGE_TRANSITION_TIMING.phase1DurationMs,
+  );
+  const phase2End =
+    PAGE_TRANSITION_TIMING.phase2StartMs + PAGE_TRANSITION_TIMING.phase2DurationMs;
+  assert.ok(PAGE_TRANSITION_TIMING.phase3StartMs < phase2End);
+  assert.ok(
+    PAGE_TRANSITION_TIMING.phase3StaggerMs >= 50 &&
+      PAGE_TRANSITION_TIMING.phase3StaggerMs <= 90,
+  );
+  assert.ok(getRevealDelaySec(1) > getRevealDelaySec(0));
+  assert.ok(
+    Math.abs(
+      (getRevealDelaySec(2) - getRevealDelaySec(1)) * 1000 -
+        PAGE_TRANSITION_TIMING.phase3StaggerMs,
+    ) < 1e-6,
+  );
+
+  // Cyclic prev/next routes across top-level pages (separate About page removed; About jumps into #other-world)
+  assert.equal(PORTFOLIO_ROUTES.length, 2);
+  assert.equal(getAdjacentRoutes('work').next.id, 'workflow');
+  assert.equal(getAdjacentRoutes('work').prev.id, 'workflow');
+  assert.equal(getAdjacentRoutes('workflow').next.id, 'work');
+  assert.equal(getAdjacentRoutes('workflow').prev.id, 'work');
+  assert.equal(parseRouteFromLocation('/about'), 'work');
+  assert.equal(parseRouteFromLocation('/workflow'), 'workflow');
+  assert.equal(parseRouteFromLocation('/'), 'work');
+
+  // Clicking "About" on nav moves to #other-world and triggers the zoom animation
+  assert.deepEqual(resolveAboutNavAction('work'), {
+    type: 'scroll-and-zoom-other-world',
+  });
+  assert.deepEqual(resolveAboutNavAction('workflow'), {
+    type: 'navigate-and-zoom-other-world',
+    targetRoute: 'work',
+    targetSectionId: 'other-world',
+  });
+  assert.deepEqual(resolveAboutNavAction(createCaseStudyRoute('getset11')), {
+    type: 'navigate-and-zoom-other-world',
+    targetRoute: 'work',
+    targetSectionId: 'other-world',
+  });
+
+  // Case study full-page route round-trip
+  const csRoute = createCaseStudyRoute('getset11');
+  assert.equal(isCaseStudyRoute(csRoute), true);
+  assert.equal(extractCaseStudyId(csRoute), 'getset11');
+  assert.equal(getRoutePath(csRoute), '/work/getset11');
+  assert.equal(
+    parseAppRouteFromLocation('/work/getset11', ['getset11', 'sciflare']),
+    csRoute,
+  );
+  assert.equal(
+    parseAppRouteFromLocation('/work/unknown', ['getset11']),
+    'work',
+  );
+
+  // Returning to Selected Work keeps 76px floating navbar offset; returning to #other-world aligns flush at 0px
+  assert.equal(SELECTED_WORK_SCROLL_OFFSET_PX, 76);
+  assert.equal(getSectionScrollOffsetPx('work'), 76);
+  assert.equal(getSectionScrollOffsetPx('other-world'), 0);
+  assert.equal(computeSectionScrollY(920), 844);
+  assert.equal(computeSectionScrollY(3034, getSectionScrollOffsetPx('other-world')), 3034);
+  assert.equal(computeSectionScrollY(40), 0);
+  assert.equal(computeSectionScrollY(Number.NaN), 0);
+
+  // Edge arrow hover detection
+  assert.equal(computeEdgeHoverSide(40, 1440), 'left');
+  assert.equal(computeEdgeHoverSide(1400, 1440), 'right');
+  assert.equal(computeEdgeHoverSide(720, 1440), null);
+  assert.equal(computeEdgeHoverSide(20, 390), null);
+});
+
+test('Footer Snake game handles movement, buffered turns, eating growth, speed ramp, and wall/self collisions', () => {
+  const initial = createInitialSnakeState(4);
+  assert.equal(initial.status, 'ready');
+  assert.equal(initial.score, 0);
+  assert.equal(initial.bestScore, 4);
+  assert.equal(initial.snake.length, 3);
+  assert.equal(initial.direction, 'right');
+  assert.equal(isOppositeDirection('right', 'left'), true);
+  assert.equal(isOppositeDirection('right', 'up'), false);
+
+  // Start playing and verify 180-degree reversal is blocked while buffered corner turn works
+  let state: SnakeGameState = { ...initial, status: 'playing' };
+  state = queueSnakeDirection(state, 'left');
+  assert.equal(state.directionQueue.length, 0);
+
+  state = queueSnakeDirection(state, 'down');
+  state = queueSnakeDirection(state, 'left');
+  assert.deepEqual(state.directionQueue, ['down', 'left']);
+
+  const afterTick1 = stepSnakeState(state);
+  assert.equal(afterTick1.direction, 'down');
+  assert.equal(afterTick1.snake[0].y, initial.snake[0].y + 1);
+  assert.deepEqual(afterTick1.directionQueue, ['left']);
+
+  const afterTick2 = stepSnakeState(afterTick1);
+  assert.equal(afterTick2.direction, 'left');
+  assert.equal(afterTick2.snake[0].x, afterTick1.snake[0].x - 1);
+
+  // Eating food increments score, grows snake length, accelerates tickMs, and spawns new unoccupied food
+  const eatSetup = {
+    ...initial,
+    status: 'playing' as const,
+    food: { x: initial.snake[0].x + 1, y: initial.snake[0].y },
+  };
+  const afterEat = stepSnakeState(eatSetup, SNAKE_GAME_CONFIG, () => 0.25);
+  assert.equal(afterEat.score, 1);
+  assert.equal(afterEat.snake.length, initial.snake.length + 1);
+  assert.equal(afterEat.justAte, true);
+  assert.equal(afterEat.tickMs, computeSnakeTickMs(1));
+  assert.ok(afterEat.tickMs < initial.tickMs);
+  assert.equal(
+    afterEat.snake.some((seg) => seg.x === afterEat.food.x && seg.y === afterEat.food.y),
+    false,
+  );
+
+  // Hitting any outer wall wraps seamlessly to the opposite side without ending the run
+  const rightWrapSetup: SnakeGameState = {
+    ...initial,
+    status: 'playing',
+    score: 7,
+    bestScore: 4,
+    snake: [
+      { x: SNAKE_GAME_CONFIG.cols - 1, y: 5 },
+      { x: SNAKE_GAME_CONFIG.cols - 2, y: 5 },
+      { x: SNAKE_GAME_CONFIG.cols - 3, y: 5 },
+    ],
+    direction: 'right',
+  };
+  const afterRightWrap = stepSnakeState(rightWrapSetup);
+  assert.equal(afterRightWrap.status, 'playing');
+  assert.equal(afterRightWrap.snake[0].x, 0);
+  assert.equal(afterRightWrap.snake[0].y, 5);
+  assert.equal(afterRightWrap.score, 7);
+
+  const leftWrapSetup: SnakeGameState = {
+    ...rightWrapSetup,
+    snake: [
+      { x: 0, y: 5 },
+      { x: 1, y: 5 },
+      { x: 2, y: 5 },
+    ],
+    direction: 'left',
+  };
+  const afterLeftWrap = stepSnakeState(leftWrapSetup);
+  assert.equal(afterLeftWrap.status, 'playing');
+  assert.equal(afterLeftWrap.snake[0].x, SNAKE_GAME_CONFIG.cols - 1);
+
+  const topWrapSetup: SnakeGameState = {
+    ...rightWrapSetup,
+    snake: [
+      { x: 5, y: 0 },
+      { x: 5, y: 1 },
+      { x: 5, y: 2 },
+    ],
+    direction: 'up',
+  };
+  const afterTopWrap = stepSnakeState(topWrapSetup);
+  assert.equal(afterTopWrap.status, 'playing');
+  assert.equal(afterTopWrap.snake[0].y, SNAKE_GAME_CONFIG.rows - 1);
+
+  const bottomWrapSetup: SnakeGameState = {
+    ...rightWrapSetup,
+    snake: [
+      { x: 5, y: SNAKE_GAME_CONFIG.rows - 1 },
+      { x: 5, y: SNAKE_GAME_CONFIG.rows - 2 },
+      { x: 5, y: SNAKE_GAME_CONFIG.rows - 3 },
+    ],
+    direction: 'down',
+  };
+  const afterBottomWrap = stepSnakeState(bottomWrapSetup);
+  assert.equal(afterBottomWrap.status, 'playing');
+  assert.equal(afterBottomWrap.snake[0].y, 0);
+
+  // Self collision resets directly to initial ready state (no Game Over screen) while preserving bestScore
+  const selfSetup: SnakeGameState = {
+    ...initial,
+    status: 'playing',
+    score: 9,
+    bestScore: 4,
+    snake: [
+      { x: 5, y: 5 },
+      { x: 6, y: 5 },
+      { x: 6, y: 6 },
+      { x: 5, y: 6 },
+      { x: 4, y: 6 },
+      { x: 4, y: 5 },
+    ],
+    direction: 'down',
+  };
+  const afterSelf = stepSnakeState(selfSetup);
+  assert.equal(afterSelf.status, 'ready');
+  assert.equal(afterSelf.justReset, true);
+  assert.equal(afterSelf.score, 0);
+  assert.equal(afterSelf.bestScore, 9);
+  assert.equal(afterSelf.snake.length, 3);
+});
+
+test('Pinned photo wall blurs & frosts smoothly for right-side About me overlay and precedes Experience section', () => {
+  // Zoom runway clamps at 1 while photo wall remains pinned for the About me scroll-over
+  assert.equal(computePhotoWallZoomProgress(100, 1575), 0);
+  assert.ok(Math.abs(computePhotoWallZoomProgress(-787.5, 1575) - 0.5) < 1e-6);
+  assert.equal(computePhotoWallZoomProgress(-1575, 1575), 1);
+  assert.equal(computePhotoWallZoomProgress(-2800, 1575), 1);
+
+  // Before About me enters from bottom edge -> zero frost (crisp moving photo wall)
+  const beforeAbout = computePhotoWallFrostState(920, 1600, 900);
+  assert.equal(beforeAbout.frostOpacity, 0);
+  assert.equal(beforeAbout.active, false);
+
+  // While About me enters from bottom -> frost ramps smoothly upward
+  const enteringAbout = computePhotoWallFrostState(620, 1300, 900);
+  assert.ok(enteringAbout.frostOpacity > 0.4 && enteringAbout.frostOpacity < 0.99);
+  assert.equal(enteringAbout.active, true);
+
+  // While About me is centered in view -> full blur + frost for crisp legibility
+  const readingAbout = computePhotoWallFrostState(120, 780, 900);
+  assert.equal(readingAbout.frostOpacity, 1);
+  assert.equal(readingAbout.active, true);
+
+  // Once About me has scrolled completely off the top -> frost clears cleanly so crisp photo wall scrolls up
+  const afterAbout = computePhotoWallFrostState(-740, -80, 900);
+  assert.equal(afterAbout.frostOpacity, 0);
+  assert.equal(afterAbout.active, false);
+
+  // Experience section data matches Karthikeyan's career & resume cleanly
+  assert.equal(EXPERIENCE_ROLES.length, 4);
+  assert.deepEqual(
+    EXPERIENCE_ROLES.map((r) => r.company),
+    ['Invictus11', 'GetSet11', 'Sciflare Technologies', 'Deductiveclouds Solutions'],
+  );
+  assert.equal(EDUCATION_ITEMS.length, 1);
+  assert.equal(EDUCATION_ITEMS[0].degree, 'BSc in Computer Science');
+  assert.ok(EXPERIENCE_SKILLS.length >= 6);
+  assert.ok(EXPERIENCE_SKILLS.includes('Figma'));
+});
+
+test('About me card peeks 30% after photo wall reveal, centers in Story, auto-switches to TL;DR, then scrolls up cleanly', () => {
+  const vh = 900;
+  const cardH = 560;
+
+  // During desk window zoom: card remains hidden below bottom edge
+  const duringZoom = computeAboutCardStageFrame(0.18, vh, cardH);
+  assert.equal(duringZoom.cardPhase, 'hidden');
+  assert.equal(duringZoom.cardOpacity, 0);
+  assert.equal(duringZoom.recommendedMode, 'story');
+
+  // Right after photo wall finishes revealing: card peeks exact 30% from bottom edge
+  const atPeek = computeAboutCardStageFrame(0.41, vh, cardH);
+  assert.equal(atPeek.zoomProgress, 1);
+  assert.equal(atPeek.cardPhase, 'peek');
+  assert.equal(atPeek.cardOpacity, 1);
+  assert.equal(atPeek.recommendedMode, 'story');
+  const peekCardTop = (vh - cardH) / 2 + atPeek.cardTranslateYPx;
+  const visibleFraction = (vh - peekCardTop) / cardH;
+  assert.ok(
+    Math.abs(visibleFraction - 0.3) < 0.005,
+    `Expected exact 30% peek visible fraction, got ${visibleFraction}`,
+  );
+
+  // Next scroll moves card to exact center (translateY = 0) in Story mode
+  const atCenterStory = computeAboutCardStageFrame(0.6, vh, cardH);
+  assert.equal(atCenterStory.cardPhase, 'story');
+  assert.equal(atCenterStory.cardTranslateYPx, 0);
+  assert.equal(atCenterStory.recommendedMode, 'story');
+
+  // Next scroll switches automatically to TL;DR while card remains centered
+  const atCenterTldr = computeAboutCardStageFrame(0.72, vh, cardH);
+  assert.equal(atCenterTldr.cardPhase, 'tldr');
+  assert.equal(atCenterTldr.cardTranslateYPx, 0);
+  assert.equal(atCenterTldr.recommendedMode, 'tldr');
+
+  // Further scroll moves card upward off-screen before photo wall unsticks into Experience
+  const midExit = computeAboutCardStageFrame(0.9, vh, cardH);
+  assert.equal(midExit.cardPhase, 'exiting');
+  assert.ok(midExit.cardTranslateYPx < -200);
+
+  const fullExit = computeAboutCardStageFrame(1, vh, cardH);
+  assert.equal(fullExit.cardPhase, 'exiting');
+  const exitCardBottom = (vh + cardH) / 2 + fullExit.cardTranslateYPx;
+  assert.ok(exitCardBottom < 0, `Expected card completely above top edge at exit, got bottom=${exitCardBottom}`);
+});
+
+test('First scroll triggers automatic window zoom + simultaneous About me rise to center, next moves card up directly (no scroll TL;DR), then normal scroll', () => {
+  // Forward discrete trigger steps (direct: resting -> story -> completed -> pass-through)
+  const s1 = getNextTriggerStep('resting', 'down');
+  assert.equal(s1.action, 'animate-intro-forward');
+  assert.equal(s1.nextStep, 'story');
+  assert.equal(s1.shouldIntercept, true);
+
+  const s2 = getNextTriggerStep('story', 'down');
+  assert.equal(s2.action, 'animate-exit-forward');
+  assert.equal(s2.nextStep, 'completed');
+  assert.equal(s2.shouldIntercept, true);
+
+  const s3 = getNextTriggerStep('completed', 'down');
+  assert.equal(s3.action, 'pass-through');
+  assert.equal(s3.shouldIntercept, false);
+
+  // Reverse discrete trigger steps
+  assert.equal(getNextTriggerStep('completed', 'up').action, 'animate-exit-reverse');
+  assert.equal(getNextTriggerStep('completed', 'up').nextStep, 'story');
+  assert.equal(getNextTriggerStep('story', 'up').action, 'animate-intro-reverse');
+  assert.equal(getNextTriggerStep('story', 'up').nextStep, 'resting');
+  assert.equal(getNextTriggerStep('resting', 'up').shouldIntercept, false);
+
+  // Stage remains strictly locked while About me is on screen or transitioning, and unlocks after exit
+  assert.equal(isOtherWorldStageLocked('resting', false), false);
+  assert.equal(isOtherWorldStageLocked('resting', true), true);
+  assert.equal(isOtherWorldStageLocked('story', false), true);
+  assert.equal(isOtherWorldStageLocked('story', true), true);
+  assert.equal(isOtherWorldStageLocked('completed', false), false);
+  assert.equal(isOtherWorldStageLocked('completed', true), true);
+
+  // Photo wall vertical grid coverage overshoots viewport by >20% so zero bottom gap can appear during portal scale
+  const wallGrid = computePhotoWallGrid(1440, 900, 100, 12);
+  assert.ok(
+    wallGrid.rows * wallGrid.pitchPx > 900 * 1.25,
+    `Expected full-bleed photo wall height > 1125px, got ${wallGrid.rows * wallGrid.pitchPx}`,
+  );
+
+  // Frame 0: resting desk sketch, About me hidden below
+  const start = computeTriggeredOtherWorldFrame(0, 0, 1440, 900, 560);
+  assert.equal(start.zoomFrame.deskOpacity, 1);
+  assert.equal(start.zoomFrame.photoWallOpacity, 0);
+  assert.equal(start.cardOpacity, 0);
+  assert.equal(start.cardInteractive, false);
+
+  // Mid automatic intro (introT = 0.65): photo wall is emerging AND About me is simultaneously rising in sync
+  const midIntro = computeTriggeredOtherWorldFrame(0.65, 0, 1440, 900, 560);
+  assert.equal(midIntro.zoomFrame.photoWallOpacity, 1);
+  assert.ok(midIntro.cardOpacity > 0.5);
+  assert.ok(midIntro.cardTranslateYPx > 0 && midIntro.cardTranslateYPx < 450);
+
+  // End of automatic intro (introT = 1): full photo wall visible & About me locked dead-center
+  const endIntro = computeTriggeredOtherWorldFrame(1, 0, 1440, 900, 560);
+  assert.equal(endIntro.zoomFrame.deskOpacity, 0);
+  assert.equal(endIntro.zoomFrame.photoWallOpacity, 1);
+  assert.equal(endIntro.cardTranslateYPx, 0);
+  assert.equal(endIntro.cardOpacity, 1);
+  assert.equal(endIntro.cardInteractive, true);
+
+  // Smooth upward exit (exitT = 1): About me card completely above top edge of viewport
+  const endExit = computeTriggeredOtherWorldFrame(1, 1, 1440, 900, 560);
+  assert.ok(endExit.cardTranslateYPx < -700);
+  assert.equal(endExit.cardInteractive, false);
+});
+
+test('CV side drawer uses 720px default (50% of 1440px screen) and scales relatively on bigger screens', () => {
+  assert.equal(CV_DRAWER_SIZING.baseViewportPx, 1440);
+  assert.equal(CV_DRAWER_SIZING.defaultWidthPx, 720);
+
+  // Exact 50% converted to px on the 1440px reference screen
+  assert.equal(computeCvDrawerWidthPx(1440), 720);
+
+  // Default 720px preserved on standard laptops (not locked to 50% on every screen)
+  assert.equal(computeCvDrawerWidthPx(1280), 720);
+  assert.equal(computeCvDrawerWidthPx(1024), 720);
+
+  // Scales relatively (less than 50%) on larger monitors and caps gracefully on ultrawide
+  const w1920 = computeCvDrawerWidthPx(1920);
+  assert.equal(w1920, 840);
+  assert.ok(w1920 > 720 && w1920 < 1920 * 0.5);
+
+  const w2560 = computeCvDrawerWidthPx(2560);
+  assert.equal(w2560, CV_DRAWER_SIZING.maxWidthPx);
+  assert.ok(w2560 < 2560 * 0.5);
+
+  // Clamps cleanly on tablet and goes full-width on narrow mobile
+  assert.equal(computeCvDrawerWidthPx(768), Math.round(768 * 0.92));
+  assert.equal(computeCvDrawerWidthPx(390), 390);
+});
+
+test('CV 3D printer simulates warming, stepped thermal feed, perforation tear, and printed floating state', () => {
+  // Idle state ready to print
+  const idle = evaluateCvPrinterFrame(-1);
+  assert.equal(idle.phase, 'idle');
+  assert.equal(idle.feedProgress, 0);
+  assert.equal(idle.showGrabLink, false);
+  assert.equal(canTriggerCvPrint('idle'), true);
+
+  // Warming state immediately after click
+  const warming = evaluateCvPrinterFrame(250);
+  assert.equal(warming.phase, 'warming');
+  assert.equal(warming.feedProgress, 0);
+  assert.match(warming.statusMessage, /Warming up the printer/i);
+  assert.equal(canTriggerCvPrint('warming'), false);
+
+  // Stepped thermal line-feed advances monotonically from 0 -> 1
+  assert.equal(computeThermalFeedProgress(0), 0);
+  assert.equal(computeThermalFeedProgress(1), 1);
+  const fEarly = computeThermalFeedProgress(0.2);
+  const fMid = computeThermalFeedProgress(0.5);
+  const fLate = computeThermalFeedProgress(0.85);
+  assert.ok(fEarly > 0 && fMid > fEarly && fLate > fMid && fLate < 1);
+
+  const printingMid = evaluateCvPrinterFrame(
+    CV_PRINTER_TIMING.warmingDurationMs + CV_PRINTER_TIMING.printingDurationMs * 0.5,
+  );
+  assert.equal(printingMid.phase, 'printing');
+  assert.ok(printingMid.feedProgress > 0.45 && printingMid.feedProgress < 0.65);
+  assert.equal(canTriggerCvPrint('printing'), false);
+
+  // Tearing phase detaches the fully emerged sheet cleanly
+  const tearing = evaluateCvPrinterFrame(
+    CV_PRINTER_TIMING.warmingDurationMs +
+      CV_PRINTER_TIMING.printingDurationMs +
+      CV_PRINTER_TIMING.tearingDurationMs * 0.5,
+  );
+  assert.equal(tearing.phase, 'tearing');
+  assert.equal(tearing.feedProgress, 1);
+  assert.ok(tearing.tearProgress > 0.4 && tearing.tearProgress < 0.6);
+  assert.equal(canTriggerCvPrint('tearing'), false);
+
+  // Final printed state displays download check status + Grab the PDF link & allows reprinting
+  const printed = evaluateCvPrinterFrame(CV_PRINTER_TOTAL_DURATION_MS + 50);
+  assert.equal(printed.phase, 'printed');
+  assert.equal(printed.feedProgress, 1);
+  assert.equal(printed.tearProgress, 1);
+  assert.equal(printed.statusMessage, 'Printed. Check your downloads. Nothing there?');
+  assert.equal(printed.showGrabLink, true);
+  assert.equal(printed.slotLightIntensity, 0);
+  assert.equal(canTriggerCvPrint('printed'), true);
+
+  // Neon blue strip light stays off at rest/printed and glows brightly during warming & printing
+  assert.equal(idle.slotLightIntensity, 0);
+  assert.ok(warming.slotLightIntensity > 0.3 && warming.slotLightIntensity <= 0.9);
+  assert.ok(printingMid.slotLightIntensity >= 0.75 && printingMid.slotLightIntensity <= 1);
+  assert.ok(tearing.slotLightIntensity > 0 && tearing.slotLightIntensity < 0.85);
+
+  // Delayed download triggers strictly when tearing begins (never during warming/printing)
+  assert.equal(shouldTriggerCvDownload('idle', 'warming'), false);
+  assert.equal(shouldTriggerCvDownload('warming', 'printing'), false);
+  assert.equal(shouldTriggerCvDownload('printing', 'printing'), false);
+  assert.equal(shouldTriggerCvDownload('printing', 'tearing'), true);
+  assert.equal(shouldTriggerCvDownload('tearing', 'tearing'), false);
+  assert.equal(shouldTriggerCvDownload('tearing', 'printed'), false);
+  assert.equal(shouldTriggerCvDownload('warming', 'printed'), true);
+});
+
+test('CV printer sound schedule syncs 14 feed steps, warm-up, tear-off, mute gain, and original resume asset', () => {
+  assert.equal(
+    PORTFOLIO_COPY.resumePreviewImageUrl,
+    '/assets/aistudio/karthikeyan_resume_sheet.png',
+  );
+  assert.equal(computeSoundMasterGain(false), CV_PRINTER_AUDIO_GAIN.unmuted);
+  assert.equal(computeSoundMasterGain(true), 0);
+
+  const schedule = buildPrinterSoundSchedule(false);
+  assert.equal(schedule.totalDurationMs, CV_PRINTER_TOTAL_DURATION_MS);
+
+  const warmupHum = schedule.cues.filter((c) => c.kind === 'warmup-hum');
+  const feedSteps = schedule.cues.filter((c) => c.kind === 'feed-step');
+  const tearCues = schedule.cues.filter((c) => c.kind === 'paper-tear');
+
+  assert.equal(warmupHum.length, 1);
+  assert.equal(feedSteps.length, CV_PRINTER_TIMING.feedLines);
+  assert.equal(tearCues.length, 1);
+
+  // Feed steps start right after warm-up and finish before paper tear begins
+  assert.ok(feedSteps[0].startMs >= CV_PRINTER_TIMING.warmingDurationMs);
+  assert.ok(
+    tearCues[0].startMs >=
+      CV_PRINTER_TIMING.warmingDurationMs + CV_PRINTER_TIMING.printingDurationMs,
+  );
+
+  // Reduced-motion audio schedule stays brief and crisp
+  const reduced = buildPrinterSoundSchedule(true);
+  assert.equal(reduced.totalDurationMs, CV_PRINTER_TIMING.reducedMotionTotalMs);
+  assert.ok(reduced.cues.some((c) => c.kind === 'paper-tear'));
+});
+
+
+
+
+
+

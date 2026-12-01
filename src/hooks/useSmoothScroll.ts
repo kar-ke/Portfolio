@@ -6,12 +6,29 @@ import {
   computeSyncedNavbarProgress,
   SMOOTH_SCROLL_CONFIG,
   SYNCED_NAVBAR_CONFIG,
+  type ScrollIntentDirection,
 } from '../utils/navbarState';
 
-export type ScrollProgressListener = (progress: number, scrollY: number) => void;
+export interface ScrollProgressEventMeta {
+  readonly programmatic?: boolean;
+  readonly intentDirection?: ScrollIntentDirection;
+}
+
+export type ScrollProgressListener = (
+  progress: number,
+  scrollY: number,
+  meta?: ScrollProgressEventMeta,
+) => void;
+
+export interface SmoothScrollToOptions {
+  readonly onArrive?: () => void;
+  readonly arriveThresholdPx?: number;
+}
 
 export interface SmoothScrollController {
-  readonly scrollToY: (targetY: number) => void;
+  readonly scrollToY: (targetY: number, options?: SmoothScrollToOptions) => void;
+  readonly jumpToY: (targetY: number) => void;
+  readonly notifyScrollIntent: (direction: ScrollIntentDirection) => void;
   readonly subscribe: (listener: ScrollProgressListener) => () => void;
 }
 
@@ -45,13 +62,20 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
   const visualProgressRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number | null>(null);
-  const isProgrammaticScrollRef = useRef(false);
+  const lastProgrammaticYRef = useRef<number | null>(null);
+  const pendingArrivalRef = useRef<{
+    onArrive: () => void;
+    thresholdPx: number;
+  } | null>(null);
 
-  const notifyListeners = useCallback((visualProgress: number, scrollY: number) => {
-    for (const listener of listenersRef.current) {
-      listener(visualProgress, scrollY);
-    }
-  }, []);
+  const notifyListeners = useCallback(
+    (visualProgress: number, scrollY: number, meta?: ScrollProgressEventMeta) => {
+      for (const listener of listenersRef.current) {
+        listener(visualProgress, scrollY, meta);
+      }
+    },
+    [],
+  );
 
   const stopLoop = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -80,9 +104,8 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
 
       if (scrollStep.nextY !== currentYRef.current) {
         currentYRef.current = scrollStep.nextY;
-        isProgrammaticScrollRef.current = true;
+        lastProgrammaticYRef.current = scrollStep.nextY;
         window.scrollTo(0, scrollStep.nextY);
-        isProgrammaticScrollRef.current = false;
       }
 
       // Update continuous target navbar progress from smooth scroll movement
@@ -93,6 +116,7 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
         SYNCED_NAVBAR_CONFIG,
       );
       prevYRef.current = currentYRef.current;
+      
 
       // Secondary slower damped glide for the navbar width itself
       const navStep = computeSmoothNavbarProgressStep(
@@ -104,6 +128,25 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
       visualProgressRef.current = navStep.nextProgress;
 
       notifyListeners(visualProgressRef.current, currentYRef.current);
+
+      const pendingArrival = pendingArrivalRef.current;
+      if (
+        pendingArrival &&
+        (scrollStep.settled ||
+          Math.abs(targetYRef.current - currentYRef.current) <= pendingArrival.thresholdPx)
+      ) {
+        if (currentYRef.current !== targetYRef.current) {
+          currentYRef.current = targetYRef.current;
+          prevYRef.current = targetYRef.current;
+          lastProgrammaticYRef.current = targetYRef.current;
+          window.scrollTo(0, targetYRef.current);
+          notifyListeners(visualProgressRef.current, targetYRef.current, {
+            programmatic: true,
+          });
+        }
+        pendingArrivalRef.current = null;
+        pendingArrival.onArrive();
+      }
 
       if (scrollStep.settled && navStep.settled) {
         stopLoop();
@@ -117,14 +160,21 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
   }, [notifyListeners, stopLoop]);
 
   const scrollToY = useCallback(
-    (rawTargetY: number) => {
+    (rawTargetY: number, options?: SmoothScrollToOptions) => {
       const maxY = getMaxScrollY();
       const clampedTarget = Math.max(0, Math.min(maxY, rawTargetY));
+      pendingArrivalRef.current = options?.onArrive
+        ? {
+            onArrive: options.onArrive,
+            thresholdPx: Math.max(0.5, options.arriveThresholdPx ?? 4),
+          }
+        : null;
 
       if (prefersReducedMotion || disabled) {
         stopLoop();
         currentYRef.current = clampedTarget;
         targetYRef.current = clampedTarget;
+        lastProgrammaticYRef.current = clampedTarget;
         targetProgressRef.current = computeSyncedNavbarProgress(
           targetProgressRef.current,
           clampedTarget,
@@ -135,18 +185,67 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
         visualProgressRef.current = targetProgressRef.current;
         window.scrollTo(0, clampedTarget);
         notifyListeners(visualProgressRef.current, clampedTarget);
+        const arrival = pendingArrivalRef.current;
+        pendingArrivalRef.current = null;
+        arrival?.onArrive();
         return;
       }
 
+      if (rafIdRef.current === null) {
+        currentYRef.current = window.scrollY;
+      }
       targetYRef.current = clampedTarget;
       startLoop();
     },
     [disabled, notifyListeners, prefersReducedMotion, startLoop, stopLoop],
   );
 
+  const jumpToY = useCallback(
+    (rawTargetY: number) => {
+      pendingArrivalRef.current = null;
+      stopLoop();
+      const maxY = getMaxScrollY();
+      const clampedTarget = Math.max(0, Math.min(maxY, rawTargetY));
+      currentYRef.current = clampedTarget;
+      targetYRef.current = clampedTarget;
+      prevYRef.current = clampedTarget;
+      lastProgrammaticYRef.current = clampedTarget;
+      targetProgressRef.current = computeSyncedNavbarProgress(
+        clampedTarget <= SYNCED_NAVBAR_CONFIG.topExpandedPx
+          ? 0
+          : targetProgressRef.current,
+        clampedTarget,
+        clampedTarget,
+        SYNCED_NAVBAR_CONFIG,
+      );
+      visualProgressRef.current = targetProgressRef.current;
+      window.scrollTo({
+        top: clampedTarget,
+        left: 0,
+        behavior: 'instant' as ScrollBehavior,
+      });
+      notifyListeners(visualProgressRef.current, clampedTarget, {
+        programmatic: true,
+      });
+    },
+    [notifyListeners, stopLoop],
+  );
+
+  const notifyScrollIntent = useCallback(
+    (direction: ScrollIntentDirection) => {
+      const liveY = typeof window !== 'undefined' ? window.scrollY : currentYRef.current;
+      notifyListeners(visualProgressRef.current, liveY, {
+        intentDirection: direction,
+      });
+    },
+    [notifyListeners],
+  );
+
   const subscribe = useCallback((listener: ScrollProgressListener) => {
     listenersRef.current.add(listener);
-    listener(visualProgressRef.current, currentYRef.current);
+    listener(visualProgressRef.current, currentYRef.current, {
+      programmatic: true,
+    });
     return () => {
       listenersRef.current.delete(listener);
     };
@@ -180,30 +279,46 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
       if (maxY <= 0) return;
 
       event.preventDefault();
+      pendingArrivalRef.current = null;
+      if (rafIdRef.current === null) {
+        const liveY = window.scrollY;
+        currentYRef.current = liveY;
+        targetYRef.current = liveY;
+      }
       const deltaY = normalizeWheelDeltaY(event) * SMOOTH_SCROLL_CONFIG.wheelMultiplier;
       targetYRef.current = Math.max(0, Math.min(maxY, targetYRef.current + deltaY));
       startLoop();
     };
 
     const handleNativeScroll = () => {
-      if (isProgrammaticScrollRef.current) return;
       const nativeY = window.scrollY;
+      if (
+        lastProgrammaticYRef.current !== null &&
+        Math.abs(nativeY - lastProgrammaticYRef.current) <= 2
+      ) {
+        if (rafIdRef.current === null) {
+          lastProgrammaticYRef.current = null;
+        }
+        return;
+      }
+      lastProgrammaticYRef.current = null;
 
-      if (rafIdRef.current === null) {
-        currentYRef.current = nativeY;
-        targetYRef.current = nativeY;
-        targetProgressRef.current = computeSyncedNavbarProgress(
-          targetProgressRef.current,
-          nativeY,
-          prevYRef.current,
-          SYNCED_NAVBAR_CONFIG,
-        );
-        prevYRef.current = nativeY;
+      currentYRef.current = nativeY;
+      targetYRef.current = nativeY;
+      targetProgressRef.current = computeSyncedNavbarProgress(
+        targetProgressRef.current,
+        nativeY,
+        prevYRef.current,
+        SYNCED_NAVBAR_CONFIG,
+      );
+      prevYRef.current = nativeY;
 
-        if (prefersReducedMotion) {
-          visualProgressRef.current = targetProgressRef.current;
-          notifyListeners(visualProgressRef.current, nativeY);
-        } else {
+      if (prefersReducedMotion) {
+        visualProgressRef.current = targetProgressRef.current;
+        notifyListeners(visualProgressRef.current, nativeY);
+      } else {
+        notifyListeners(visualProgressRef.current, nativeY);
+        if (rafIdRef.current === null) {
           // Even external scrollbar/touch scrolls get the silky damped navbar glide
           startLoop();
         }
@@ -228,5 +343,8 @@ export function useSmoothScroll(disabled = false): SmoothScrollController {
     };
   }, [disabled, notifyListeners, prefersReducedMotion, startLoop, stopLoop]);
 
-  return useMemo(() => ({ scrollToY, subscribe }), [scrollToY, subscribe]);
+  return useMemo(
+    () => ({ scrollToY, jumpToY, notifyScrollIntent, subscribe }),
+    [scrollToY, jumpToY, notifyScrollIntent, subscribe],
+  );
 }
