@@ -1,5 +1,6 @@
-import { memo } from 'react';
+import { memo, useCallback } from 'react';
 import { SELECTED_WORK_PROJECTS } from '../../config/portfolio';
+import { preloadImageAsset } from '../../utils/imagePreloader';
 import { TransitionReveal } from '../transition/TransitionReveal';
 import { PixelWipeButton } from './PixelWipeButton';
 import { ProjectThumbnailFrame } from './ProjectThumbnails';
@@ -33,6 +34,13 @@ function ProjectCardIcon() {
 export const SelectedWorkSection = memo(function SelectedWorkSection({
   onOpenCaseStudy,
 }: SelectedWorkSectionProps) {
+  const warmCaseStudyAsset = useCallback((thumbnailSrc: string) => {
+    void preloadImageAsset(thumbnailSrc, {
+      priority: 'high',
+      targetWidthPx: 940,
+    });
+  }, []);
+
   return (
     <section
       id="work"
@@ -56,6 +64,7 @@ export const SelectedWorkSection = memo(function SelectedWorkSection({
               <article
                 key={project.id}
                 data-testid={`project-card-${project.id}`}
+                onPointerEnter={() => warmCaseStudyAsset(project.thumbnailSrc)}
                 className="grid grid-cols-1 lg:grid-cols-[560px_1fr] items-center gap-8 sm:gap-10 lg:gap-14 xl:gap-16 lg:min-h-[392px]"
               >
                 {/* Left Column - Fixed-Dimension 34px Rounded Thumbnail */}
@@ -63,6 +72,7 @@ export const SelectedWorkSection = memo(function SelectedWorkSection({
                   <button
                     type="button"
                     onClick={() => onOpenCaseStudy(project.id)}
+                    onFocus={() => warmCaseStudyAsset(project.thumbnailSrc)}
                     aria-label={`Open case study for ${project.company} - ${project.title}`}
                     className="block w-full sm:w-[560px] text-left rounded-[34px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0066CC]"
                   >

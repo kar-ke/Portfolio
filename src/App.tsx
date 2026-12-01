@@ -19,6 +19,7 @@ import { CvSideDrawer } from './components/layout/CvSideDrawer';
 import { FloatingCvPeek } from './components/layout/FloatingCvPeek';
 import { SiteFooter } from './components/layout/SiteFooter';
 import { OtherWorldTransitionSection } from './components/other-world/OtherWorldTransitionSection';
+import { CmsLoginPage } from './components/cms/CmsLoginPage';
 import { CaseStudyPage } from './components/pages/CaseStudyPage';
 import { WorkflowPage } from './components/pages/WorkflowPage';
 import { EdgeRouteArrows } from './components/transition/EdgeRouteArrows';
@@ -27,9 +28,15 @@ import {
   type ActiveTransitionState,
 } from './components/transition/PageTransitionStage';
 import { SelectedWorkSection } from './components/work/SelectedWorkSection';
-import { SELECTED_WORK_PROJECTS, type NavLinkItem } from './config/portfolio';
+import { PHOTO_WALL_IMAGES } from './config/hobbies';
+import {
+  PORTFOLIO_COPY,
+  SELECTED_WORK_PROJECTS,
+  type NavLinkItem,
+} from './config/portfolio';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSmoothScroll } from './hooks/useSmoothScroll';
+import { scheduleIdleImagePreload } from './utils/imagePreloader';
 import {
   computeSectionScrollY,
   createCaseStudyRoute,
@@ -37,6 +44,7 @@ import {
   getRoutePath,
   getSectionScrollOffsetPx,
   isCaseStudyRoute,
+  isCmsRoute,
   PAGE_TRANSITION_TIMING,
   parseAppRouteFromLocation,
   resolveAboutNavAction,
@@ -95,9 +103,9 @@ export default function App() {
     transitionTimersRef.current = [];
   }, []);
 
-  // Pause inertial wheel capture whenever any modal/dialog or page transition is active
+  // Pause inertial wheel capture whenever any modal/dialog, CMS page, or page transition is active
   const smoothScroll = useSmoothScroll(
-    contactOpen || cvDrawerOpen || transition !== null,
+    isCmsRoute(currentRoute) || contactOpen || cvDrawerOpen || transition !== null,
   );
 
   const showNotice = useCallback((message: string) => {
@@ -110,6 +118,25 @@ export default function App() {
       noticeTimerRef.current = null;
     }, 2800);
   }, []);
+
+  // Silently preload & GPU-decode below-the-fold work thumbnails, CV sheet, and all 40 photo wall tiles during idle time
+  useEffect(() => {
+    if (isCmsRoute(currentRoute)) return;
+    return scheduleIdleImagePreload([
+      ...SELECTED_WORK_PROJECTS.map((project) => ({
+        sourceUrl: project.thumbnailSrc,
+        targetWidthPx: 560,
+      })),
+      {
+        sourceUrl: PORTFOLIO_COPY.resumePreviewImageUrl,
+        targetWidthPx: 464,
+      },
+      ...PHOTO_WALL_IMAGES.map((photoUrl) => ({
+        sourceUrl: photoUrl,
+        targetWidthPx: 100,
+      })),
+    ]);
+  }, [currentRoute]);
 
   useEffect(() => {
     return () => {
@@ -271,6 +298,10 @@ export default function App() {
     [navigateToRoute],
   );
 
+  const handleOpenCms = useCallback(() => {
+    navigateToRoute('cms');
+  }, [navigateToRoute]);
+
   const handleSelectNavLink = useCallback(
     (item: NavLinkItem) => {
       if (item.id === 'work') {
@@ -341,15 +372,18 @@ export default function App() {
       : currentRoute;
 
   const isViewingCaseStudy = isCaseStudyRoute(displayedAppRoute);
-  const topLevelNavRoute: PortfolioRouteId = isCaseStudyRoute(displayedAppRoute)
-    ? 'work'
-    : displayedAppRoute;
+  const isViewingCms = isCmsRoute(displayedAppRoute);
+  const topLevelNavRoute: PortfolioRouteId =
+    isCaseStudyRoute(displayedAppRoute) || isCmsRoute(displayedAppRoute)
+      ? 'work'
+      : displayedAppRoute;
 
-  // Hide global top/bottom nav & edge arrows on case study pages (and while entering one in Phase 4)
+  // Hide global top/bottom nav & edge arrows on case study and CMS pages
   const hideGlobalChrome =
     isViewingCaseStudy ||
+    isViewingCms ||
     (transition !== null &&
-      isCaseStudyRoute(transition.toRoute) &&
+      (isCaseStudyRoute(transition.toRoute) || isCmsRoute(transition.toRoute)) &&
       transition.phase === 'zoom-in');
 
   const renderFooter = useCallback(
@@ -359,6 +393,14 @@ export default function App() {
 
   const renderPage = useCallback(
     (route: AppRouteId) => {
+      if (isCmsRoute(route)) {
+        return (
+          <CmsLoginPage
+            onBackToPortfolio={() => navigateToRoute('work')}
+          />
+        );
+      }
+
       const caseStudyId = extractCaseStudyId(route);
       if (caseStudyId) {
         const project =
@@ -449,6 +491,7 @@ export default function App() {
           onSelectNavLink={handleSelectNavLink}
           onOpenContact={handleOpenContact}
           onBrandClick={handleBrandClick}
+          onOpenCms={handleOpenCms}
           subscribeScrollProgress={smoothScroll.subscribe}
         />
       )}

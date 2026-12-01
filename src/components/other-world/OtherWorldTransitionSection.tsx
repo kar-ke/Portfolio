@@ -11,6 +11,7 @@ import {
   formatSvgViewBox,
   getNextTriggerStep,
   isOtherWorldStageLocked,
+  isPhotoWallHoverEnabled,
   OTHER_WORLD_AUTO_TIMING,
   type OtherWorldTriggerStep,
 } from '../../utils/otherWorldTimeline';
@@ -66,6 +67,8 @@ export const OtherWorldTransitionSection = memo(
     const pendingNavZoomRef = useRef(false);
     const navZoomTimerRef = useRef<number | null>(null);
     const lastReleaseLockSeqRef = useRef(releaseLockSeq);
+    const hoverEnabledRef = useRef(false);
+    const [photoWallHoverEnabled, setPhotoWallHoverEnabled] = useState(false);
 
     const [viewport, setViewport] = useState(() => ({
       width: typeof window !== 'undefined' ? window.innerWidth : 1440,
@@ -107,11 +110,22 @@ export const OtherWorldTransitionSection = memo(
         stepRef.current,
         animatingRef.current,
       );
+      const hoverEnabled = isPhotoWallHoverEnabled(
+        stepRef.current,
+        introTRef.current,
+        animatingRef.current,
+      );
+
+      if (hoverEnabledRef.current !== hoverEnabled) {
+        hoverEnabledRef.current = hoverEnabled;
+        setPhotoWallHoverEnabled(hoverEnabled);
+      }
 
       svgEl.setAttribute('viewBox', formatSvgViewBox(frame.zoomFrame.viewBox));
       sectionEl.dataset.triggerStep = stepRef.current;
       sectionEl.dataset.animating = String(animatingRef.current);
       sectionEl.dataset.stageLocked = String(locked);
+      sectionEl.dataset.photoWallHoverEnabled = String(hoverEnabled);
       sectionEl.dataset.introT = introTRef.current.toFixed(3);
       sectionEl.dataset.exitT = exitTRef.current.toFixed(3);
       sectionEl.dataset.zoomProgress = frame.zoomFrame.progress.toFixed(3);
@@ -153,6 +167,9 @@ export const OtherWorldTransitionSection = memo(
         );
         photoWallRef.current.style.visibility =
           frame.zoomFrame.photoWallOpacity > 0.001 ? 'visible' : 'hidden';
+        photoWallRef.current.style.pointerEvents = hoverEnabled
+          ? 'auto'
+          : 'none';
         photoWallRef.current.style.transform = `scale(${frame.zoomFrame.photoWallScale})`;
       }
 
@@ -161,9 +178,9 @@ export const OtherWorldTransitionSection = memo(
         aboutStageWrapRef.current.style.opacity = String(frame.cardOpacity);
         aboutStageWrapRef.current.style.visibility =
           frame.cardOpacity > 0.001 ? 'visible' : 'hidden';
-        aboutStageWrapRef.current.style.pointerEvents = frame.cardInteractive
-          ? 'auto'
-          : 'none';
+        aboutStageWrapRef.current.dataset.cardInteractive = frame.cardInteractive
+          ? 'true'
+          : 'false';
       }
     }, []);
 
@@ -723,7 +740,7 @@ export const OtherWorldTransitionSection = memo(
               viewportHeight={viewport.height}
               staticMode
             />
-            <div className="relative z-20 w-full">
+            <div className="relative z-20 w-full pointer-events-none">
               <AboutSection
                 sectionId="other-world-about"
                 variant="frosted-overlay"
@@ -769,6 +786,7 @@ export const OtherWorldTransitionSection = memo(
             wallRef={photoWallRef}
             viewportWidth={viewport.width}
             viewportHeight={viewport.height}
+            hoverEnabled={photoWallHoverEnabled}
           />
 
           {/* Middle layer: Monochrome desk illustration with transparent window cutout inside monitor square */}
@@ -788,11 +806,11 @@ export const OtherWorldTransitionSection = memo(
           <div
             ref={aboutStageWrapRef}
             data-testid="other-world-about-stage"
-            className="absolute inset-0 z-20 flex items-center justify-center will-change-[transform,opacity] select-text"
+            data-card-interactive="false"
+            className="absolute inset-0 z-20 flex items-center justify-center will-change-[transform,opacity] select-text pointer-events-none"
             style={{
               opacity: 0,
               visibility: 'hidden',
-              pointerEvents: 'none',
             }}
           >
             <AboutSection

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight } from 'lucide-react';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
 import {
   computeLabelSplitX,
@@ -16,6 +16,7 @@ interface PixelWipeButtonProps {
   onClick?: () => void;
   className?: string;
   showArrow?: boolean;
+  arrowDirection?: 'up-right' | 'left';
   dataTestId?: string;
   'aria-label'?: string;
 }
@@ -35,6 +36,7 @@ export const PixelWipeButton = memo(function PixelWipeButton({
   onClick,
   className = '',
   showArrow = true,
+  arrowDirection = 'up-right',
   dataTestId,
   'aria-label': ariaLabel,
 }: PixelWipeButtonProps) {
@@ -339,8 +341,15 @@ export const PixelWipeButton = memo(function PixelWipeButton({
 
   const labelContent = (
     <>
+      {showArrow && arrowDirection === 'left' && (
+        <ArrowLeft
+          aria-hidden="true"
+          className="w-3.5 h-3.5 shrink-0"
+          strokeWidth={2}
+        />
+      )}
       <span>{label}</span>
-      {showArrow && (
+      {showArrow && arrowDirection === 'up-right' && (
         <ArrowUpRight
           aria-hidden="true"
           className="w-3.5 h-3.5 shrink-0"

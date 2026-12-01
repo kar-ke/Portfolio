@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HERO_PORTRAIT_ALT, HERO_PORTRAIT_SRC } from '../../config/portfolio';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion';
+import { InstantImage } from '../common/InstantImage';
 import {
   computePolaroidTransform,
   isPolaroidSettled,
@@ -171,18 +172,21 @@ export function PolaroidPortrait({
 
         <div className="relative aspect-[10/10.6] w-full overflow-hidden rounded-[2px] bg-[#ECEAE4] ring-1 ring-black/[0.05]">
           {!imageError ? (
-            <img
-              ref={imageRef}
+            <InstantImage
+              imgRef={imageRef}
               src={src}
               alt={alt}
-              referrerPolicy="no-referrer"
+              sizes="(max-width: 640px) 252px, (max-width: 1024px) 288px, 314px"
+              priority="high"
               loading="eager"
-              decoding="async"
+              decoding="sync"
+              referrerPolicy="no-referrer"
               onError={() => setImageError(true)}
-              style={{
+              className="h-full w-full"
+              imgStyle={{
                 transform: 'translate3d(0px, 0px, 0) scale(1.055)',
               }}
-              className="h-full w-full object-cover object-[50%_30%] select-none pointer-events-none will-change-transform"
+              imgClassName="h-full w-full object-cover object-[50%_30%] select-none pointer-events-none will-change-transform"
             />
           ) : (
             <div className="h-full w-full flex flex-col items-center justify-center bg-[#F0EEE9] px-6 text-center">

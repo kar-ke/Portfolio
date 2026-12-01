@@ -396,6 +396,20 @@ export function isOtherWorldStageLocked(
 }
 
 /**
+ * Returns true only after the About me card has completely finished revealing to the screen
+ * (introT >= 1, no transition animation in progress, and stage settled in 'story' or 'completed').
+ */
+export function isPhotoWallHoverEnabled(
+  step: OtherWorldTriggerStep,
+  introT: number,
+  animating: boolean,
+): boolean {
+  if (animating) return false;
+  if (!Number.isFinite(introT) || introT < 0.999) return false;
+  return step === 'story' || step === 'completed';
+}
+
+/**
  * Pure discrete scroll-trigger transition table for #other-world:
  *   - Down from resting   -> automatic zoom + photo wall + About me rise to center
  *   - Down from story     -> smoothly glides About me card up off-screen -> completed
